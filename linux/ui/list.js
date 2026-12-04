@@ -79,10 +79,20 @@ class PastilleRowList extends St.ScrollView {
         this._cells = [];
     }
 
+    /**
+     * The height the rows are seen in. Before its first allocation the list has no page yet, and its
+     * height is then its preferred one, every row's: a palette's height stands in for it, or the first
+     * opening after a start would draw a cell for each copy of the history.
+     */
+    _pageHeight() {
+        const page = this.vadjustment.page_size || (this.has_allocation() ? this.allocation.get_height() : 0);
+        return page > 0 ? page : 400;
+    }
+
     /** The rows to ask for at the next drawing: those in sight, and a page around them. */
     wantedRows() {
         const adj = this.vadjustment;
-        const [first, end] = this._geometry.visibleRange(adj.value, adj.value + (adj.page_size || this.height || 400));
+        const [first, end] = this._geometry.visibleRange(adj.value, adj.value + this._pageHeight());
         const from = Math.max(0, first - PAGE / 2);
         return [from, Math.max(end - from, 15) + PAGE];
     }
@@ -117,7 +127,7 @@ class PastilleRowList extends St.ScrollView {
     /** Draws the rows in sight; `again` redraws them even if the same ones are in sight. */
     _fill(again) {
         const adj = this.vadjustment;
-        const page = adj.page_size || this.height || 400;
+        const page = this._pageHeight();
         const g = this._geometry;
         const [from, to] = g.visibleRange(adj.value, adj.value + page);
         if (!again && from === this._range[0] && to === this._range[1]) return;

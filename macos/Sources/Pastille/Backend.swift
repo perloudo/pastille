@@ -12,6 +12,10 @@ final class Backend: HostBackend {
     /// The palette draws again; set by the app.
     var onRedraw: () -> Void = {}
     var onHide: () -> Void = {}
+    /// The palette opened on a copy to be seen before it is pasted (TASK-5).
+    var onShow: () -> Void = {}
+    /// For the scroll test: told of each row image decoded (nil in the app).
+    var onRowDecode: ((String) -> Void)?
     var onPasted: () -> Void = {}
     /// Copies wait to be pasted one by one: ⌘V, in any app, asks the palette for the next one.
     var onPasteKey: (Bool) -> Void = { _ in }
@@ -24,6 +28,12 @@ final class Backend: HostBackend {
     private(set) var skipsNextCopy = false
     private let ocrQueue = DispatchQueue(label: "pastille.ocr", qos: .utility)
     private let thumbnails = NSCache<NSString, NSImage>()
+    /// Rows' images, a few kilobytes each: those of a few pages around the rows in sight (TASK-7).
+    private let rowThumbnails: NSCache<NSString, NSImage> = {
+        let cache = NSCache<NSString, NSImage>()
+        cache.countLimit = 120
+        return cache
+    }()
 
     init(store: Store, clipboard: Clipboard = Clipboard()) throws {
         self.store = store
@@ -72,14 +82,33 @@ final class Backend: HostBackend {
         host?.emit("clips")
     }
 
-    func forgetThumbnails() { thumbnails.removeAllObjects() }
+    func forgetThumbnails() {
+        thumbnails.removeAllObjects()
+        rowThumbnails.removeAllObjects()
+    }
 
-    /// An image of the history, or an image file copied as a file (a capture), read where it lies.
+    /// An image of the history, or an image file copied as a file (a capture), read where it lies, as
+    /// the preview shows it.
     func thumbnail(_ path: String) -> NSImage? {
-        if let cached = thumbnails.object(forKey: path as NSString) { return cached }
-        guard let data = (try? store.readPNG(path: path)) ?? ImageFile.read(path), let shown = ImageFile.downsampled(data) else { return nil }
-        let image = NSImage(cgImage: shown.image, size: shown.size)
-        thumbnails.setObject(image, forKey: path as NSString)
+        image(path, maxPixels: ImageFile.shownPixels, in: thumbnails) { NSImage(cgImage: $0.image, size: $0.size) }
+    }
+
+    /// The same image as its row shows it: decoded at the row's size, never the preview's 1024 pixels
+    /// (4 MB for a screenshot) for 24 points. Its size is its pixels: the row scales it to its 24 points.
+    func rowThumbnail(_ path: String) -> NSImage? {
+        image(path, maxPixels: ImageFile.rowPixels, in: rowThumbnails) { shown in
+            self.onRowDecode?(path)
+            return NSImage(cgImage: shown.image, size: CGSize(width: shown.image.width, height: shown.image.height))
+        }
+    }
+
+    private func image(_ path: String, maxPixels: Int, in cache: NSCache<NSString, NSImage>,
+                       made: ((image: CGImage, size: CGSize)) -> NSImage) -> NSImage? {
+        if let cached = cache.object(forKey: path as NSString) { return cached }
+        guard let data = (try? store.readPNG(path: path)) ?? ImageFile.read(path),
+              let shown = ImageFile.downsampled(data, maxPixels: maxPixels) else { return nil }
+        let image = made(shown)
+        cache.setObject(image, forKey: path as NSString)
         return image
     }
 
@@ -110,6 +139,7 @@ final class Backend: HostBackend {
             onPasteKey(args["armed"] as? Bool == true)
             reply(.success(nil))
         case "hide_window": onHide(); reply(.success(nil))
+        case "show_window": onShow(); reply(.success(nil))
         case "tray_state":
             if args["pasted"] as? Bool == true { onPasted() }
             if args.keys.contains("queue") { onQueue(QueueProgress(json: args["queue"])) }

@@ -99,3 +99,40 @@ test('⌘K « Help » lists the tutorials; ↵ opens one, ← goes back to the l
     await page.keyboard.press('Escape');
     await expect(page.getByRole('dialog')).toHaveCount(0);
 });
+
+test('TASK-4: a whole journey without the mouse: search, paste, pin, change a setting, with the focus always shown', async ({page}) => {
+    await start(page);
+    await copy(page, {text: '12 rue de Lyon'}, {text: 'an unrelated note'});
+    await page.keyboard.type('lyon');
+    await expect(rows(page)).toHaveCount(1);
+    await page.keyboard.press('Enter');
+    await expect.poll(async () => (await recorded(page)).pasted.at(-1)?.text).toBe('12 rue de Lyon');
+
+    await page.evaluate(() => window.pastille.open());
+    await page.keyboard.type('lyon');
+    await page.keyboard.press('ControlOrMeta+t');
+    await page.keyboard.press('Tab');
+    await expect(page.getByRole('tab', {name: 'Boards'})).toHaveAttribute('aria-selected', 'true');
+    await expect(rows(page).first()).toContainText('12 rue de Lyon');
+
+    await page.keyboard.press('ControlOrMeta+,');
+    await expect(page.getByRole('dialog', {name: 'Settings'})).toBeVisible();
+    // Tab walks through the settings; each control it reaches shows that it has the focus.
+    let reached = false;
+    for (let i = 0; i < 12 && !reached; i++) {
+        await page.keyboard.press('Tab');
+        const focus = await page.evaluate(() => {
+            const el = document.activeElement as HTMLElement | null;
+            if (!el || el === document.body) return null;
+            const style = getComputedStyle(el);
+            return {id: el.id, shown: el.matches(':focus-visible') && (style.outlineStyle !== 'none' || style.boxShadow !== 'none')};
+        });
+        expect(focus?.shown, `the focus is shown on ${focus?.id}`).toBe(true);
+        reached = focus?.id === 'set-cleanLinks';
+    }
+    expect(reached).toBe(true);
+    await page.keyboard.press('Space');
+    await expect.poll(async () => (await settings(page)).cleanLinks).toBe(false);
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('dialog', {name: 'Settings'})).toHaveCount(0);
+});

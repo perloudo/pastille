@@ -23,6 +23,8 @@ export type Tab = 'history' | 'boards';
 export interface Settings {
     lang: 'en' | 'fr';
     openShortcut: string;
+    /** The global shortcut that pastes the history's second copy without the palette; '' is off (TASK-5). */
+    pasteSecondShortcut: string;
     /** 0 keeps everything. */
     keepDays: number;
     cleanLinks: boolean;

@@ -3,5 +3,7 @@
   "usedMemoryMB": 40,
   "restCpuPercent": 0.05,
   "diskMBFor1000Copies": 3.5,
-  "historyKBFor1000Copies": 80
+  "historyKBFor1000Copies": 80,
+  "scrollMemoryGrowthMB": 10,
+  "rowThumbnailPixels": 64
 }

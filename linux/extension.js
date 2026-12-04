@@ -23,19 +23,25 @@ import {Paster} from './lib/paste.js';
 import {PasteKey} from './lib/pastekey.js';
 import {makeSandbox} from './lib/sandbox.js';
 import {Sealer} from './lib/seal.js';
-import {accelerator} from './lib/settings.js';
+import {accelerator, takenBy} from './lib/settings.js';
 import {Store, dataDir} from './lib/store.js';
+import {Thumbnails} from './lib/thumbnails.js';
 import {Indicator, menuWords, unsealedWords} from './ui/indicator.js';
 import {Palette} from './ui/palette.js';
-import {pngSize} from './ui/preview.js';
 
 /** How long a closed palette keeps its search texts, for a quick reopening. */
 const RELIEF_SECONDS = 3;
 const SHORTCUT_KEY = 'open-shortcut';
-/** Images shown at once at most; the rest are read again when shown. */
-const MAX_THUMBNAILS = 120;
+const PASTE_SECOND_KEY = 'paste-second-shortcut';
+/** Where GNOME keeps its own shortcuts: one set in the settings is checked against them (TASK-5). */
+const SYSTEM_KEYBINDINGS = ['org.gnome.desktop.wm.keybindings', 'org.gnome.shell.keybindings',
+    'org.gnome.mutter.keybindings', 'org.gnome.mutter.wayland.keybindings', 'org.gnome.settings-daemon.plugins.media-keys'];
 /** An image copied as a file is shown where it lies, up to this size. */
 const MAX_IMAGE_FILE = 40 * 1024 * 1024;
+/** The rows an opening shows (the palette's 480 px of 40 px rows), whose images a closed palette keeps ready. */
+const OPENING_ROWS = 12;
+/** How long the copies settle (a burst, the history loading) before the images are made ready. */
+const PRELOAD_DELAY_MS = 500;
 
 const log = (level, message) => {
     const line = `pastille: ${message}`;
@@ -68,8 +74,11 @@ export default class PastilleExtension extends Extension {
         const key = await historyKey({log});
         if (stale()) return;
 
-        this._thumbnails = new Map();
-        this._loading = new Set();
+        this._thumbnails = new Thumbnails({
+            read: path => this._readImage(path),
+            changed: () => this._palette?.setNeedsRender(),
+            log,
+        });
         this._settings = this.getSettings();
         const store = new Store(dataDir(), new Sealer(key), log);
         this._paster = new Paster(log);
@@ -89,11 +98,17 @@ export default class PastilleExtension extends Extension {
                 armPasteKey: on => (on ? this._pasteKey?.arm() : this._pasteKey?.disarm()),
                 showQueue: progress => this._indicator?.showQueue(progress),
                 hide: () => this._palette?.close(),
+                show: () => {
+                    if (this._palette && !this._palette.isOpen) this._palette.open(this._indicator?.anchor());
+                },
+                applyPasteSecond: accel => this._applyPasteSecond(accel),
                 showPasted: () => this._indicator?.showPasted(),
                 frontApp,
                 openUri,
                 openApp,
                 applyShortcut: accel => this._applyShortcut(accel),
+                // The history is loaded: the images of the first opening can be made ready.
+                ready: () => this._schedulePreload(),
             },
         });
         await this._backend.load();
@@ -111,15 +126,17 @@ export default class PastilleExtension extends Extension {
 
         this._palette = new Palette({
             host: this._host,
-            thumbnail: (path, size) => this._thumbnail(path, size),
-            imageSize: path => this._thumbnails.get(path)?.size ?? null,
+            // A row (with a size) draws a small image; the preview, the image itself.
+            thumbnail: (path, size) => (size ? this._thumbnails.row(path) : this._thumbnails.image(path)),
+            imageSize: path => this._thumbnails.imageSize(path),
             settingsHooks: this._settingsHooks(),
             log,
         });
         // A closed palette lets its images go at once, and its search texts, rows and widgets once it
         // has stayed closed a moment (a quick reopening keeps them): it costs only the history while it sleeps.
         this._palette.connect('closed', () => {
-            this._thumbnails.clear();
+            this._thumbnails.release();
+            this._schedulePreload();
             this._cancelRelief();
             this._reliefId = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT_IDLE, RELIEF_SECONDS, () => {
                 this._reliefId = 0;
@@ -133,7 +150,7 @@ export default class PastilleExtension extends Extension {
         });
 
         this._indicator = new Indicator(this.path, {
-            open: () => this._toggle(),
+            open: () => this._toggle(true),
             settings: () => this._openSettings(),
             togglePause: () => this._backend.togglePause().catch(e => log('error', `pause: ${e.message}`)),
             toggleSkipNext: () => this._backend.toggleSkipNextCopy(),
@@ -153,6 +170,12 @@ export default class PastilleExtension extends Extension {
         this._keybound = true;
         if (this._shortcutAction === Meta.KeyBindingAction.NONE)
             log('warn', `the shortcut ${this._backend.settings.openShortcut} is taken by something else`);
+        // Pastes the second copy without the palette; off (no keys) unless set in the settings (TASK-5).
+        // Not while the palette is open: its own keys are the palette's.
+        this._applyPasteSecond(this._backend.settings.pasteSecondShortcut);
+        Main.wm.addKeybinding(PASTE_SECOND_KEY, this._settings, Meta.KeyBindingFlags.IGNORE_AUTOREPEAT,
+            Shell.ActionMode.NORMAL | Shell.ActionMode.OVERVIEW, () => this._host?.pasteSecond());
+        this._pasteSecondBound = true;
 
         this._clipboard = new Clipboard({
             onCopy: (snapshot, read) => this._backend.copied(snapshot, read),
@@ -173,6 +196,23 @@ export default class PastilleExtension extends Extension {
         log('info', `started${key ? '' : ' (no keyring: the history is not encrypted)'}`);
     }
 
+    /** Makes the images of an opening's first rows ready, once the copies settle, while the palette is closed. */
+    _schedulePreload() {
+        if (this._preloadId) GLib.source_remove(this._preloadId);
+        this._preloadId = GLib.timeout_add(GLib.PRIORITY_DEFAULT_IDLE, PRELOAD_DELAY_MS, () => {
+            this._preloadId = 0;
+            this._preload().catch(e => log('warn', `images not made ready: ${e.message}`));
+            return GLib.SOURCE_REMOVE;
+        });
+    }
+
+    async _preload() {
+        if (!this._host || this._palette?.isOpen) return;
+        await this._thumbnails.keepReady(JSON.parse(this._host.openingImages(OPENING_ROWS)));
+        // The history may have moved on while the images were read: those no longer first go.
+        if (this._palette && !this._palette.isOpen) this._thumbnails.release();
+    }
+
     _cancelRelief() {
         if (this._reliefId) GLib.source_remove(this._reliefId);
         this._reliefId = 0;
@@ -180,12 +220,16 @@ export default class PastilleExtension extends Extension {
 
     _stop() {
         this._cancelRelief();
+        if (this._preloadId) GLib.source_remove(this._preloadId);
+        this._preloadId = 0;
         this._bus?.destroy();
         this._bus = null;
         this._clipboard?.stop();
         this._clipboard = null;
         if (this._keybound) Main.wm.removeKeybinding(SHORTCUT_KEY);
         this._keybound = false;
+        if (this._pasteSecondBound) Main.wm.removeKeybinding(PASTE_SECOND_KEY);
+        this._pasteSecondBound = false;
         this._shortcutAction = 0;
         this._palette?.dispose();
         this._palette = null;
@@ -210,6 +254,8 @@ export default class PastilleExtension extends Extension {
         } catch (e) {
             log('error', `event ${name}: ${e?.stack ?? e}`);
         }
+        // A copy made while the palette is closed may be one of the first rows of the next opening.
+        if (name === 'clips' && !this._palette?.isOpen) this._schedulePreload();
     }
 
     _applyShortcut(accel) {
@@ -222,10 +268,38 @@ export default class PastilleExtension extends Extension {
         if (current.length !== 1 || current[0] !== binding) this._settings.set_strv(SHORTCUT_KEY, [binding]);
     }
 
-    _toggle() {
+    /** The second copy's shortcut, or none when it is off or GNOME cannot hold it. */
+    _applyPasteSecond(accel) {
+        const binding = accel ? accelerator(accel) : null;
+        if (accel && !binding) log('warn', `GNOME cannot hold the shortcut ${accel}`);
+        const wanted = binding ? [binding] : [];
+        if (this._settings.get_strv(PASTE_SECOND_KEY).join() !== wanted.join()) this._settings.set_strv(PASTE_SECOND_KEY, wanted);
+    }
+
+    /** What already uses the shortcut `accel` in GNOME, as "schema key", or null (TASK-5). */
+    _shortcutTaken(accel) {
+        const binding = accelerator(accel);
+        if (!binding) return null;
+        const source = Gio.SettingsSchemaSource.get_default();
+        const lookups = [{schema: 'Pastille', keys: {[SHORTCUT_KEY]: this._settings.get_strv(SHORTCUT_KEY)}}];
+        for (const id of SYSTEM_KEYBINDINGS) {
+            const schema = source.lookup(id, true);
+            if (!schema) continue;
+            const settings = new Gio.Settings({settings_schema: schema});
+            const keys = {};
+            for (const key of schema.list_keys()) {
+                if (schema.get_key(key).get_value_type().dup_string() === 'as') keys[key] = settings.get_strv(key);
+            }
+            lookups.push({schema: id, keys});
+        }
+        return takenBy(binding, lookups);
+    }
+
+    /** Opens or closes the palette; `fromIcon` when the top bar icon was clicked: it then hangs under it. */
+    _toggle(fromIcon = false) {
         if (!this._palette) return;
         if (this._palette.isOpen) this._palette.close();
-        else this._palette.open(this._indicator?.anchor());
+        else this._palette.open(this._indicator?.anchor(), {fromIcon});
     }
 
     _openSettings() {
@@ -245,6 +319,7 @@ export default class PastilleExtension extends Extension {
             togglePause: () => this._backend.togglePause().catch(e => log('error', `pause: ${e.message}`)),
             menuWord: which => menuWords(this._backend.settings.lang, false)[which === 'resume' ? 'resume' : 'pauseHour'],
             pretty,
+            shortcutTaken: accel => this._shortcutTaken(accel),
             runningApps: () => Shell.AppSystem.get_default().get_running()
                 .map(app => {
                     const wmClass = app.get_windows()[0]?.get_wm_class();
@@ -252,25 +327,6 @@ export default class PastilleExtension extends Extension {
                 })
                 .filter(Boolean),
         };
-    }
-
-    /** An image of the history, or one copied as a file, as an icon; null while it is read. Its size is kept
-     * beside it, from its header, for the preview. */
-    _thumbnail(path, _size) {
-        const cached = this._thumbnails.get(path);
-        if (cached) return cached.icon;
-        if (this._loading.has(path)) return null;
-        this._loading.add(path);
-        this._readImage(path)
-            .then(png => {
-                if (!png || !this._thumbnails) return;
-                if (this._thumbnails.size >= MAX_THUMBNAILS) this._thumbnails.delete(this._thumbnails.keys().next().value);
-                this._thumbnails.set(path, {icon: Gio.BytesIcon.new(new GLib.Bytes(png)), size: pngSize(png)});
-                this._palette?.setNeedsRender();
-            })
-            .catch(e => log('warn', `image not shown: ${e.message}`))
-            .finally(() => this._loading?.delete(path));
-        return null;
     }
 
     async _readImage(path) {

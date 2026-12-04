@@ -10,7 +10,7 @@ import type {Settings, SourceApp} from './types';
 export const KEEP_DAYS = [0, 1, 7, 30, 90] as const;
 
 export const DEFAULT_SETTINGS: Settings = {
-    lang: 'en', openShortcut: IS_MAC ? 'Cmd+Shift+V' : 'Ctrl+P', keepDays: 0, cleanLinks: true, rejoinPdf: true, tidyAi: true,
+    lang: 'en', openShortcut: IS_MAC ? 'Cmd+Shift+V' : 'Ctrl+P', pasteSecondShortcut: '', keepDays: 0, cleanLinks: true, rejoinPdf: true, tidyAi: true,
     hideSecrets: true, excludedApps: [], defaultAppsAdded: false, openAtLogin: true, pausedUntil: 0, lockAfterMinutes: 0,
 };
 
@@ -38,9 +38,12 @@ export const isApp = (a: unknown): a is SourceApp =>
 export function normalizeSettings(raw: unknown): Settings {
     const r = (typeof raw === 'object' && raw !== null ? raw : {}) as Partial<Record<keyof Settings, unknown>>;
     const bool = (key: keyof Settings) => typeof r[key] === 'boolean' ? r[key] as boolean : DEFAULT_SETTINGS[key] as boolean;
+    const openShortcut = typeof r.openShortcut === 'string' && isShortcut(r.openShortcut) ? r.openShortcut : DEFAULT_SETTINGS.openShortcut;
     return {
         lang: isLang(r.lang) ? r.lang : DEFAULT_SETTINGS.lang,
-        openShortcut: typeof r.openShortcut === 'string' && isShortcut(r.openShortcut) ? r.openShortcut : DEFAULT_SETTINGS.openShortcut,
+        openShortcut,
+        pasteSecondShortcut: typeof r.pasteSecondShortcut === 'string' && isShortcut(r.pasteSecondShortcut)
+            && r.pasteSecondShortcut !== openShortcut ? r.pasteSecondShortcut : '',
         keepDays: (KEEP_DAYS as readonly number[]).includes(r.keepDays as number) ? r.keepDays as number : DEFAULT_SETTINGS.keepDays,
         cleanLinks: bool('cleanLinks'),
         rejoinPdf: bool('rejoinPdf'),

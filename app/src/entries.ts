@@ -70,6 +70,20 @@ export function historySections(items: Item[], q: Query, favourites: Item[] = []
     return sections;
 }
 
+/**
+ * The first `count` copies of the history with nothing typed, as historySections lists them, without
+ * making their entries: what a closed palette keeps ready costs no row of the whole history.
+ */
+export function openingItems(items: Item[], count: number, now = Date.now()): Item[] {
+    const first: Item[] = [];
+    for (const key of ['today', 'yesterday', 'older'] as const)
+        for (const item of items) {
+            if (first.length >= count) return first;
+            if (dayKey(item.createdAt, now) === key) first.push(item);
+        }
+    return first;
+}
+
 /** A plain list: one board, filtered by what is typed. */
 export function plainSection(items: Item[], text: string, now = Date.now()): Section[] {
     const found = findItems(items, text, now);

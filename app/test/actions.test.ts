@@ -42,12 +42,12 @@ test('actions: a file is pasted as a file, never edited; an image file is an ima
 });
 
 test('actions: several texts are joined or pasted one by one; what takes one copy is gone', () => {
-    assert.deepEqual(shown([copy('a'), copy('b')]), ['joined', 'oneByOne', 'joinedComma', 'pin', 'pinGroup', 'delete', ...PALETTE]);
+    assert.deepEqual(shown([copy('a'), copy('b')]), ['joined', 'oneByOne', 'joinedComma', 'copyJoined', 'pin', 'pinGroup', 'delete', ...PALETTE]);
 });
 
 test('actions: several files are joined as files, several images only one by one', () => {
     const file = (id: string) => copy(id, {kind: 'file', files: [`/Users/me/${id}.pdf`]});
-    assert.deepEqual(shown([file('a'), file('b')]), ['joined', 'oneByOne', 'pin', 'pinGroup', 'delete', ...PALETTE]);
+    assert.deepEqual(shown([file('a'), file('b')]), ['joined', 'oneByOne', 'copyJoined', 'pin', 'pinGroup', 'delete', ...PALETTE]);
     const image = (id: string) => copy(id, {kind: 'image', imagePath: `/tmp/${id}.png`, text: ''});
     assert.deepEqual(shown([image('a'), image('b')]), ['oneByOne', 'pin', 'pinGroup', 'delete', ...PALETTE]);
     assert.deepEqual(shown([copy('a'), image('b')]), ['oneByOne', 'pin', 'pinGroup', 'delete', ...PALETTE], 'a mix is not joined');

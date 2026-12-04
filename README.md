@@ -85,7 +85,8 @@ What you paste is what you meant to copy.
 
 Need several things at once? Select them with <kbd>⇧</kbd><kbd>↓</kbd> or <kbd>⌘</kbd>-click, and
 <kbd>↵</kbd> pastes them as one block, one per line. Into a Markdown editor or a terminal, Markdown
-stays as it is.
+stays as it is. <kbd>⌘</kbd><kbd>C</kbd> puts the same block on the clipboard without pasting it, and
+the menu bar says how many copies went.
 
 Filling a form from a mail? Select the name, the email and the address, and <kbd>⇧</kbd><kbd>↵</kbd>
 pastes them one by one: the first goes at once, then each <kbd>⌘</kbd><kbd>V</kbd>, in any app,

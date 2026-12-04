@@ -99,6 +99,8 @@ const DECLARED: readonly Declared[] = [
         label: (w, cs) => w('action.pasteJoinedSpace', {n: cs.length}), keys: '', run: (p, cs) => p.pasteJoined(' ', false, cs)},
     {on: 'copies', id: 'copy', count: 'one',
         label: w => w('action.copy'), keys: `${MOD}C`, run: (p, cs) => p.copy(cs)},
+    {on: 'copies', id: 'copyJoined', count: 'many', fits: c => c.kind !== 'image',
+        label: (w, cs) => w('action.copyJoined', {n: cs.length}), keys: `${MOD}C`, run: (p, cs) => p.copy(cs)},
     {on: 'copies', id: 'pin', count: 'some', when: s => s.tab === 'history' && s.copies.some(c => !s.isFavourite(c)),
         label: w => w('action.pin'), keys: `${MOD}T`, run: p => p.favourite()},
     {on: 'copies', id: 'pinGroup', count: 'some', when: s => !(s.tab === 'boards' && s.savedSearch),

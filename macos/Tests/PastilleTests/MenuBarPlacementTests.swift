@@ -43,3 +43,26 @@ private let unplaced = NSRect(x: 8, y: -29.5, width: 22, height: 22)
     let origin = Palette.origin(of: size, under: corner, screen: main, visible: visible, bar: bar)
     #expect(origin.x == visible.maxX - size.width - 6)
 }
+
+// A second screen, right of the main one, without the icon (TASK-11).
+private let side = NSRect(x: 1728, y: 0, width: 2560, height: 1440)
+
+@Test func thePaletteOpensOnTheScreenOfTheActiveWindowOrElseThePointers() {
+    let screens = [main, side]
+    let window = NSRect(x: 2000, y: 200, width: 800, height: 600)
+    #expect(Palette.screenIndex(window: window, pointer: NSPoint(x: 10, y: 10), among: screens) == 1, "the window wins")
+    #expect(Palette.screenIndex(window: nil, pointer: NSPoint(x: 2000, y: 10), among: screens) == 1, "no window: the pointer")
+    #expect(Palette.screenIndex(window: nil, pointer: NSPoint(x: 10, y: main.maxY), among: screens) == 0, "the pointer at the top edge")
+    let unplugged = NSRect(x: 5000, y: 0, width: 100, height: 100)
+    #expect(Palette.screenIndex(window: unplugged, pointer: NSPoint(x: 2000, y: 10), among: screens) == 1,
+            "a window on a screen gone: the pointer")
+    #expect(Palette.screenIndex(window: nil, pointer: NSPoint(x: -500, y: -500), among: screens) == nil)
+}
+
+@Test func onAScreenWithoutTheIconThePaletteHangsAtTheTopInTheMiddle() {
+    let sideVisible = NSRect(x: 1728, y: 0, width: 2560, height: 1415)
+    let origin = Palette.origin(of: size, atTopOf: sideVisible)
+    #expect(origin == NSPoint(x: sideVisible.midX - size.width / 2, y: sideVisible.maxY - size.height - 6))
+    let short = NSRect(x: 0, y: 0, width: 800, height: 400)
+    #expect(Palette.origin(of: size, atTopOf: short).y + size.height == short.maxY, "a screen shorter than the palette: from its top")
+}

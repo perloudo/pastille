@@ -17,6 +17,10 @@ import {put} from './rowcells.js';
 import {OverlayPane} from './overlays.js';
 import {pressOf} from './keys.js';
 import {lines} from './lines.js';
+import {monitorFor, palettePosition} from './placement.js';
+
+/** The fade on opening and closing, as the shell's own popups: short, and nothing waits for it. */
+const FADE_MS = 80;
 
 /** The palette's size, the web palette's and the Mac one's. */
 export const WIDTH = 360;
@@ -44,6 +48,9 @@ export const Palette = GObject.registerClass({
         this._drawn = {};
         this._followFocus = false;
         this.isOpen = false;
+        this._anchor = null;
+        this._fromIcon = false;
+        this._monitorsId = Main.layoutManager.connect('monitors-changed', () => this._monitorsChanged());
 
         const searchRow = new St.BoxLayout({style_class: 'pastille-search-row', x_expand: true});
         searchRow.add_child(new St.Icon({icon_name: 'edit-find-symbolic', icon_size: 16, style_class: 'pastille-lens',
@@ -130,11 +137,22 @@ export const Palette = GObject.registerClass({
 
     // ── Opening and closing ──────────────────────────────────────────────
 
-    /** Opens under `anchor` (the panel icon's box), on the primary monitor. */
-    open(anchor) {
+    /**
+     * Opens where the person works: on the focused window's monitor (or the pointer's), under
+     * `anchor` (the top bar icon's box) when it is on that monitor. Opened by a click on the icon, it
+     * hangs under the icon.
+     */
+    open(anchor, {fromIcon = false} = {}) {
         if (this.isOpen) return;
-        this._place(anchor);
+        this._anchor = anchor;
+        this._fromIcon = fromIcon;
+        this._place();
+        // A short fade in: the palette is there and takes the keys from the start (TASK-12). The shell's
+        // ease follows the Animations switch: off, there is no fade.
+        this.remove_transition('opacity');
+        this.opacity = 0;
         this.show();
+        this.ease({opacity: 255, duration: FADE_MS, mode: Clutter.AnimationMode.EASE_OUT_QUAD});
         this.isOpen = true;
         this._grab = Main.pushModal(this, {actionMode: Shell.ActionMode.POPUP});
         if (this._grab.get_seat_state() === Clutter.GrabState.NONE) {
@@ -142,6 +160,7 @@ export const Palette = GObject.registerClass({
             this._log('warn', 'the keyboard is held elsewhere: the palette does not open');
             Main.popModal(this._grab);
             this._grab = null;
+            this.remove_transition('opacity');
             this.hide();
             this.isOpen = false;
             return;
@@ -160,7 +179,9 @@ export const Palette = GObject.registerClass({
         }
         if (this._grab) Main.popModal(this._grab);
         this._grab = null;
-        this.hide();
+        // The keyboard is given back at once; only the picture fades out.
+        this.ease({opacity: 0, duration: FADE_MS, mode: Clutter.AnimationMode.EASE_IN_QUAD,
+            onStopped: () => { if (!this.isOpen) this.hide(); }});
         this.emit('closed');
     }
 
@@ -171,12 +192,21 @@ export const Palette = GObject.registerClass({
         this._overlay.show(null);
     }
 
-    _place(anchor) {
-        const monitor = Main.layoutManager.primaryMonitor;
-        const panelBottom = Main.panel.get_transformed_position()[1] + Main.panel.height;
-        let x = monitor.x + (monitor.width - WIDTH) / 2;
-        if (anchor) x = Math.min(Math.max(anchor.x + anchor.width / 2 - WIDTH / 2, monitor.x + 6), monitor.x + monitor.width - WIDTH - 6);
-        this.set_position(Math.round(x), Math.round(Math.max(panelBottom, monitor.y) + 6));
+    _place() {
+        const {layoutManager} = Main;
+        const {monitors} = layoutManager;
+        if (!monitors.length) return;
+        const index = this._fromIcon && this._anchor
+            ? monitorFor(monitors.length, layoutManager.findIndexForActor(Main.panel), layoutManager.primaryIndex)
+            : monitorFor(monitors.length, global.display.focus_window?.get_monitor(), global.display.get_current_monitor());
+        const area = layoutManager.getWorkAreaForMonitor(index);
+        const {x, y} = palettePosition(monitors[index], area, WIDTH, HEIGHT, this._anchor);
+        this.set_position(x, y);
+    }
+
+    /** A monitor plugged in or out while the palette is open: it moves to where it can be seen. */
+    _monitorsChanged() {
+        if (this.isOpen) this._place();
     }
 
     // ── Drawing ──────────────────────────────────────────────────────────
@@ -333,6 +363,7 @@ export const Palette = GObject.registerClass({
             queryTextSelected: selection.length > 0,
             queryAllSelected: selection.length > 0 && selection === this._search.get_text(),
         };
+        if (press.key === 'Tab' && this._overlay.moveFocus(press.shift)) return Clutter.EVENT_STOP;
         if (press.key === 'ArrowUp' || press.key === 'ArrowDown') this._followFocus = true;
         const handled = this.call(() => this._host.key(press, where));
         return handled ? Clutter.EVENT_STOP : Clutter.EVENT_PROPAGATE;
@@ -340,6 +371,7 @@ export const Palette = GObject.registerClass({
 
     /** Closes and goes, with every widget. */
     dispose() {
+        Main.layoutManager.disconnect(this._monitorsId);
         this.close();
         Main.layoutManager.removeChrome(this);
         this.destroy();

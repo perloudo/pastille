@@ -8,6 +8,8 @@ import Foundation
 public struct Settings: Codable, Equatable {
     public var lang: String
     public var openShortcut: String
+    /// The global shortcut that pastes the second copy without the palette; "" when off, as it starts (TASK-5).
+    public var pasteSecondShortcut: String
     public var keepDays: Int
     public var cleanLinks: Bool
     public var rejoinPdf: Bool
@@ -26,7 +28,7 @@ public struct Settings: Codable, Equatable {
     }
 
     public static func defaults(lang: String) -> Settings {
-        Settings(lang: lang, openShortcut: "Cmd+Shift+V", keepDays: 0, cleanLinks: true, rejoinPdf: true, tidyAi: true,
+        Settings(lang: lang, openShortcut: "Cmd+Shift+V", pasteSecondShortcut: "", keepDays: 0, cleanLinks: true, rejoinPdf: true, tidyAi: true,
                  hideSecrets: true, excludedApps: protectedApps, defaultAppsAdded: true, openAtLogin: true, pausedUntil: 0,
                  lockAfterMinutes: 0)
     }
@@ -78,6 +80,9 @@ public let protectedApps = [
 
 /// The opening shortcuts offered, as the settings name them.
 public let openShortcuts = ["Cmd+P", "Cmd+Shift+V", "Cmd+Alt+V", "Cmd+Ctrl+V"]
+
+/// The shortcuts offered to paste the second copy, after "Off": 2 for the second; none is an opening one.
+public let pasteSecondShortcuts = ["Cmd+Shift+2", "Cmd+Alt+2", "Cmd+Ctrl+2", "Cmd+Alt+B"]
 public let keepDayChoices = [0, 1, 7, 30, 90]
 /// As app/src/lock.ts offers them.
 public let lockAfterChoices = [0, 1, 5, 15, 60]

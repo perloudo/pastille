@@ -288,6 +288,47 @@ then ok "Ctrl+P is Pastille's shortcut"; else fail "Ctrl+P is not bound to Pasti
 press Control_L p || fail 'keys not pressed'
 if until_true "$STATE._palette.isOpen && $STATE._palette.visible" 30; then ok 'the palette opens'
 else fail 'the palette did not open'; grep 'pastille:' "$LOG" | tail -5; fi
+# On the focused window's monitor (the only one here), under the top bar, wholly inside the work area (TASK-11).
+PLACED="(() => { const p = $STATE._palette; const [x, y] = p.get_transformed_position();
+    const i = global.display.focus_window.get_monitor(); const a = Main.layoutManager.getWorkAreaForMonitor(i);
+    return y >= Main.panel.height && x >= a.x && y >= a.y && x + p.width <= a.x + a.width && y + p.height <= a.y + a.height; })()"
+if [[ "$(ev "$PLACED")" == true ]]; then ok 'the palette opens on the focused window monitor, under the top bar'
+else fail 'the palette is not inside the work area' "$(ev "JSON.stringify($STATE._palette.get_transformed_position())" || true)"; fi
+# A fade on opening, under 100 ms, the palette there and taking keys from the start (TASK-12).
+# The headless test shell holds animations back (St.Settings inhibits them, the desktop setting on):
+# lifted for these checks, as on a desktop, then put back.
+ev "(() => { const s = imports.gi.St.Settings.get(); if (!s.enable_animations) { s.uninhibit_animations(); globalThis.__pastilleAnimations = true; } return true; })()" >/dev/null
+echo "# animations: $(ev "imports.gi.St.Settings.get().enable_animations")"
+FADE="(() => { const p = $STATE._palette; const t = p.get_transition('opacity'); return ['open', p.isOpen, 'visible', p.visible, 'keys', p._search.contains(global.stage.key_focus), 'fade', t ? t.get_duration() : 0].join(' '); })()"
+ev "$STATE._palette.close(); true" >/dev/null
+sleep 0.3
+fade="$(ev "($STATE._palette.open(null), $FADE)" | tr -d "'\"")"
+echo "# opening: $fade"
+if [[ "$fade" =~ ^open\ true\ visible\ true\ keys\ true\ fade\ ([0-9]+)$ && "${BASH_REMATCH[1]}" -gt 0 && "${BASH_REMATCH[1]}" -lt 100 ]]
+then ok "it fades in over ${BASH_REMATCH[1]} ms, open and taking keys at once"; else fail 'no short fade on opening' "$fade"; fi
+fade="$(ev "($STATE._palette.close(), ['grab', Boolean($STATE._palette._grab), 'fade', $STATE._palette.get_transition('opacity')?.get_duration() ?? 0].join(' '))" | tr -d "'\"")"
+echo "# closing: $fade"
+if [[ "$fade" =~ ^grab\ false\ fade\ ([0-9]+)$ && "${BASH_REMATCH[1]}" -gt 0 && "${BASH_REMATCH[1]}" -lt 100 ]]
+then ok "it fades out over ${BASH_REMATCH[1]} ms, the keyboard given back at once"; else fail 'no short fade on closing' "$fade"; fi
+until_true "!$STATE._palette.visible" 20 || fail 'the palette stayed on screen after its fade'
+# Reduce motion (GNOME's Animations switch off): no fade at all.
+ev "new imports.gi.Gio.Settings({schema_id: 'org.gnome.desktop.interface'}).set_boolean('enable-animations', false); true" >/dev/null
+until_true "!imports.gi.St.Settings.get().enable_animations" 20 || true
+fade="$(ev "($STATE._palette.open(null), ['opacity', $STATE._palette.opacity, 'fade', $STATE._palette.get_transition('opacity')?.get_duration() ?? 0].join(' '))" | tr -d "'\"")"
+ev "$STATE._palette.close(); true" >/dev/null
+gone="$(ev "$STATE._palette.visible")"
+ev "new imports.gi.Gio.Settings({schema_id: 'org.gnome.desktop.interface'}).set_boolean('enable-animations', true); true" >/dev/null
+if [[ "$fade" == 'opacity 255 fade 0' && "$gone" == false ]]; then ok 'with animations off, it opens and closes without a fade'
+else fail 'a fade is left with animations off' "$fade, visible after closing: $gone"; fi
+ev "$STATE._palette.open(null); true" >/dev/null
+until_true "$STATE._palette.isOpen && $STATE._palette.opacity === 255" 20 || true
+ev "(() => { if (globalThis.__pastilleAnimations) imports.gi.St.Settings.get().inhibit_animations(); return true; })()" >/dev/null
+
+# A screen unplugged under the open palette: the shell says its monitors changed, and the palette,
+# left where that screen was, comes back inside a work area (TASK-11).
+ev "$STATE._palette.set_position(-5000, -5000); Main.layoutManager.emit('monitors-changed'); true" >/dev/null
+if until_true "$PLACED" 20; then ok 'a screen change brings the open palette back in sight'
+else fail 'after a screen change the palette is out of sight' "$(ev "JSON.stringify($STATE._palette.get_transformed_position())" || true)"; fi
 ROWS="$STATE._palette._list._canvas.get_children().filter(c => c instanceof imports.gi.St.Button)"
 if until_true "$ROWS.length > 0" 30; then ok 'the palette draws its rows'; shot rows
 else fail 'no row drawn' "$(ev "$STATE._palette._list._rows.length + ''")"; fi
@@ -310,6 +351,9 @@ if [[ "$(cat "$OUT" 2>/dev/null)" == 'hello from a copy' ]]; then ok 'Enter past
 else fail 'nothing pasted into the app' "'$(cat "$OUT" 2>/dev/null)'"; fi
 if until_true "!$STATE._palette.isOpen" 20; then ok 'the palette closed after pasting'
 else fail 'the palette stayed open'; fi
+# The keyboard is the app's again: the window that had it before the palette opened (TASK-8).
+if until_true "global.display.focus_window?.get_wm_class() === 'pastille.testtarget'" 20; then ok 'the app in front has the focus back'
+else fail 'the focus did not go back to the app' "$(ev "global.display.focus_window?.get_wm_class() ?? 'none'" || true)"; fi
 
 # Copies pasted one by one: three copies made in order, a range picked in the palette, ⇧↵ pastes the
 # oldest; then each Ctrl+V typed in the app pastes the next, and once they are all in, Ctrl+V is the
@@ -330,6 +374,8 @@ press Shift_L Return
 for _ in $(seq 50); do [[ "$(cat "$OUT" 2>/dev/null)" == Martin ]] && break; sleep 0.1; done
 if [[ "$(cat "$OUT" 2>/dev/null)" == Martin ]]; then ok '⇧↵ pasted the oldest copy of the range first'
 else fail '⇧↵ did not paste the first copy' "'$(cat "$OUT" 2>/dev/null)'"; fi
+if until_true "!$STATE._palette.isOpen && global.display.focus_window?.get_wm_class() === 'pastille.testtarget'" 20
+then ok '⇧↵ closed the palette and gave the focus back to the app'; else fail '⇧↵ left the focus elsewhere'; fi
 if until_true "$QUEUE_LABEL.visible && $QUEUE_LABEL.text === '1/3'" 30; then ok 'the top bar shows 1/3'
 else fail 'no count in the top bar' "$(ev "$QUEUE_LABEL.text" || true)"; fi
 next_field; press Control_L v
@@ -348,6 +394,45 @@ sleep 0.5; press space; press Control_L v
 for _ in $(seq 50); do [[ "$(cat "$OUT" 2>/dev/null)" == $'Martin\nLea\nlea@example.org lea@example.org' ]] && break; sleep 0.1; done
 if [[ "$(cat "$OUT" 2>/dev/null)" == $'Martin\nLea\nlea@example.org lea@example.org' ]]; then ok "then Ctrl+V is the app's own again"
 else fail 'Ctrl+V is still taken after the queue' "'$(cat "$OUT" 2>/dev/null)'"; fi
+
+# The second copy pasted with a shortcut of its own, set in the settings, without the palette (TASK-5).
+press Control_L a; press BackSpace
+for _ in $(seq 20); do [[ ! -s "$OUT" ]] && break; sleep 0.1; done
+SET_SECOND="(accel => { const s = JSON.parse($STATE._host.settings()).settings; $STATE._host.saveSettings(JSON.stringify({...s, pasteSecondShortcut: accel})); return true; })"
+off="$(ev "$STATE._settings.get_strv('paste-second-shortcut').length")"
+ev "$SET_SECOND('Ctrl+Shift+B')" >/dev/null
+if [[ "$off" == 0 ]] && until_true "$STATE._settings.get_strv('paste-second-shortcut').join() === '<Control><Shift>b'" 30
+then ok 'the second copy shortcut is off, then set in the settings'; else fail 'the second copy shortcut was not set' "off: $off"; fi
+press Control_L Shift_L b
+for _ in $(seq 50); do [[ -s "$OUT" ]] && break; sleep 0.1; done
+if [[ "$(cat "$OUT" 2>/dev/null)" == Lea && "$(ev "$STATE._palette.isOpen")" == false ]]; then ok 'its shortcut pasted the second copy, the palette never opened'
+else fail 'the second copy was not pasted by its shortcut' "'$(cat "$OUT" 2>/dev/null)'"; fi
+if until_true "global.display.focus_window?.get_wm_class() === 'pastille.testtarget'" 20; then ok 'the app kept the keyboard'
+else fail 'the app lost the keyboard to the second copy shortcut'; fi
+# A secret as the second copy is shown first, not pasted.
+press Control_L a; press BackSpace
+for word in npm_Zx9kZx9kZx9kZx9kZx9kZx9kZx9kZx9kZx9k 'after the token'; do
+    ev "global.display.get_selection().set_owner(Meta.SelectionType.SELECTION_CLIPBOARD, Meta.SelectionSourceMemory.new('text/plain;charset=utf-8', new GLib.Bytes(new TextEncoder().encode('$word')))); true" >/dev/null
+    until_true "JSON.parse($STATE._host.view()).rows.find(r => r.id)?.title?.startsWith('${word:0:4}')" 50 || fail "the copy $word was not recorded"
+done
+press Control_L Shift_L b
+if until_true "$STATE._palette.isOpen" 30 && sleep 0.3 && [[ ! -s "$OUT" ]] \
+    && [[ "$(ev "JSON.parse($STATE._host.view()).rows.find(r => r.focused)?.title?.startsWith('npm_••') ?? false")" == true ]]
+then ok 'a secret second copy opens the palette on it, nothing pasted'
+else fail 'a secret second copy was not shown first' "'$(cat "$OUT" 2>/dev/null)' $(ev "JSON.stringify(JSON.parse($STATE._host.view()).rows.find(r => r.focused) ?? null)" || true)"; fi
+press Escape; until_true "!$STATE._palette.isOpen" 20 || true
+# A shortcut GNOME already uses is said so in the settings.
+taken="$(ev "[$STATE._shortcutTaken('Alt+F4'), $STATE._shortcutTaken('Ctrl+P'), $STATE._shortcutTaken('Ctrl+Shift+B')].join(' / ')" | tr -d "'\"")"
+ev "$SET_SECOND('Alt+F4')" >/dev/null
+press Control_L p; until_true "$STATE._palette.isOpen" 20 || true
+press Control_L comma
+NOTE="Boolean($STATE._palette._overlay._settings?._box.get_children().some(c => c.text?.includes('(org.gnome.desktop.wm.keybindings close)')))"
+if [[ "$taken" == 'org.gnome.desktop.wm.keybindings close / Pastille open-shortcut / ' ]] && until_true "$NOTE" 20
+then ok 'a shortcut GNOME already uses is said so in the settings'; else fail 'a taken shortcut is not said so' "$taken"; fi
+ev "$SET_SECOND('')" >/dev/null
+until_true "$STATE._settings.get_strv('paste-second-shortcut').length === 0" 20 || fail 'the second copy shortcut did not go off'
+press Escape; press Escape
+until_true "!$STATE._palette.isOpen" 20 || ev "$STATE._palette.close(); true" >/dev/null
 
 # The history is sealed on disk.
 sleep 1.5
@@ -441,7 +526,12 @@ else fail 'the screenshot kept its alpha channel' "$kept"; fi
 
 press Control_L p
 until_true "$STATE._palette.isOpen" 20 || fail 'the palette did not open'
-if until_true "$STATE._thumbnails.size > 0" 30; then ok 'its thumbnail is drawn'; else fail 'no thumbnail'; fi
+if until_true "$STATE._thumbnails.rows.size > 0" 30; then ok 'its thumbnail is drawn'; else fail 'no thumbnail'; fi
+# A row draws a small image, never the image itself (TASK-7).
+ROW_PX="Math.max(...[...$STATE._thumbnails.rows.values()].map(icon => { const v = new DataView(icon.get_bytes().toArray().buffer); return Math.max(v.getUint32(16), v.getUint32(20)); }))"
+row_px="$(ev "$ROW_PX + ''" | tr -d '"')"
+if [[ "$row_px" =~ ^[0-9]+$ && "$row_px" -le "$(node -p "require('./benchmarks/budgets.json').rowThumbnailPixels")" ]]
+then ok "its row draws the image at $row_px px"; else fail 'a row draws the image itself' "$row_px"; fi
 press Control_L y
 if until_true "$STATE._palette._overlay.kind === 'preview' && $STATE._palette._overlay._body.get_first_child() instanceof imports.gi.St.Icon" 30
 then ok 'Ctrl+Y shows the image'; shot image-preview; else fail 'the image preview is missing'; fi
@@ -449,6 +539,11 @@ if until_true "$STATE._palette._overlay._body.get_first_child().icon_size === Ma
 then ok 'the image is shown no larger than the sheet'; else fail 'the image is not at its size' "$(ev "$STATE._palette._overlay._body.get_first_child().icon_size + ''" || true)"; fi
 press Escape
 press Escape
+# Closed, the palette keeps a small thumbnail of the images its next opening shows first, ready to draw (TASK-3).
+READY_BYTES="$STATE._thumbnails.heldBytes"
+if until_true "!$STATE._palette.isOpen && $STATE._thumbnails.ready.has($VIEW.rows.find(r => r.kind === 'image').imagePath) && $STATE._thumbnails.rows.has($VIEW.rows.find(r => r.kind === 'image').imagePath)" 50
+then ok "closed, it keeps the first image's thumbnail ready, $(ev "$READY_BYTES" | tr -d '"') bytes"
+else fail 'no thumbnail kept ready' "$(ev "$STATE._thumbnails.rows.size + ''" || true)"; fi
 # Code copied: the preview colours it.
 ev "global.display.get_selection().set_owner(Meta.SelectionType.SELECTION_CLIPBOARD, Meta.SelectionSourceMemory.new('text/plain;charset=utf-8', new GLib.Bytes(new TextEncoder().encode('const total = 42; return total;')))); true" >/dev/null
 until_true "$VIEW.rows.some(r => r.type === 'item' && r.kind === 'code')" 50 || fail 'the code was not recorded'
@@ -477,7 +572,7 @@ TIME_20MP="(async () => {
         {typingElsewhere: false, queryTextSelected: false, queryAllSelected: false});
     const runs = [];
     for (let i = 0; i < 7; i++) {
-        S._thumbnails.clear();
+        S._thumbnails.images.clear();
         const t0 = GLib.get_monotonic_time();
         key('y');
         for (let n = 0; n < 5000; n++) {
@@ -511,10 +606,38 @@ ev "$PARTS_20MP; true" >/dev/null
 until_true "Array.isArray(globalThis.__pastille20mpParts)" 100 || true
 echo "# its parts, [read and unseal, decode at 300 px] in ms: $(ev "JSON.stringify(globalThis.__pastille20mpParts)" | tr -d '"')"
 
+# The settings without a mouse (TASK-4): Tab goes from control to control of the pane, each one
+# showing its focus, and Space flips the toggle that has the focus.
+ev "$STATE._palette.close(); true" >/dev/null
+press Control_L p
+until_true "$STATE._palette.isOpen" 20 || fail 'the palette did not open'
+press Control_L comma
+until_true "$STATE._palette._overlay.kind === 'settings'" 20 || fail 'no settings'
+FOCUSED="(() => { const f = global.stage.key_focus; const pane = $STATE._palette._overlay._settings;
+    return f && pane.contains(f) ? (f.accessible_name || f.label || f.constructor.name) + (f.has_style_pseudo_class('focus') ? ':focus' : '') : 'outside'; })()"
+seen=()
+for _ in $(seq 8); do press Tab; sleep 0.1; seen+=("$(ev "$FOCUSED" | tr -d "'\"")"); done
+echo "# Tab in the settings: ${seen[*]}"
+distinct="$(printf '%s\n' "${seen[@]}" | { grep -v '^outside$' || true; } | sort -u | wc -l)"
+unfocused="$(printf '%s\n' "${seen[@]}" | { grep -vc ':focus$' || true; })"
+if [[ "$distinct" -ge 6 && "$unfocused" == 0 ]]; then ok "Tab goes through $distinct controls of the settings, each showing its focus"
+else fail 'Tab does not go through the settings' "${seen[*]}"; fi
+TOGGLE="$STATE._palette._overlay._settings.contains(global.stage.key_focus) && global.stage.key_focus.toggle_mode"
+for _ in $(seq 20); do [[ "$(ev "$TOGGLE")" == true ]] && break; press Tab; sleep 0.1; done
+ev "globalThis.__pastilleSettings = JSON.stringify($STATE._backend.settings); true" >/dev/null
+press space
+if until_true "JSON.stringify($STATE._backend.settings) !== globalThis.__pastilleSettings" 20; then ok 'Space flips the focused setting'
+else fail 'Space did not change the focused setting'; fi
+press space
+press Escape; press Escape
+until_true "!$STATE._palette.isOpen" 20 || ev "$STATE._palette.close(); true" >/dev/null
+press Control_L p
+until_true "$STATE._palette.isOpen" 20 || fail 'the palette did not open again'
+
 # The shortcut, changed in the settings by typing a new one, opens the palette at once.
 press Control_L comma
 until_true "$STATE._palette._overlay.kind === 'settings'" 20 || fail 'no settings'
-ev "(() => { const pane = $STATE._palette._overlay._settings; pane.capturing = true; pane.refresh(); return true; })()" >/dev/null
+ev "(() => { const pane = $STATE._palette._overlay._settings; pane.capturing = 'openShortcut'; pane.refresh(); return true; })()" >/dev/null
 press Control_L Shift_L v
 if until_true "$STATE._backend.settings.openShortcut === 'Ctrl+Shift+V' && $STATE._settings.get_strv('open-shortcut')[0] === '<Control><Shift>v'" 30
 then ok 'a shortcut typed in the settings is saved and bound'; else fail 'the shortcut did not change' "$(ev "$STATE._backend.settings.openShortcut" || true)"; fi
@@ -530,6 +653,43 @@ gio open 'pastille://search?q=hello' >/dev/null 2>&1 || true
 if until_true "$STATE._palette.isOpen && $STATE._palette._search.get_text() === 'hello'" 50; then ok 'a pastille:// link opens the palette on its search'
 else fail 'the link did nothing' "$(ev "$STATE._palette._search.get_text()" || true)"; fi
 ev "$STATE._palette.close(); true" >/dev/null
+
+# Scrolled to the middle of 10,000 copies, an image every 15, the palette reads only the images of
+# the rows near the screen: none of the thousands above or below (TASK-7). The extension starts again
+# on that history, its store's class reading it from memory, the images being one small PNG copied
+# as files; each read is counted.
+IMAGES="$(mktemp -d)"
+for i in $(seq 0 15 9999); do cp macos/Tests/PastilleKitTests/Fixtures/ocr-text.png "$IMAGES/img-$i.png"; done
+ev "(() => { const now = Date.now(); const items = []; for (let i = 0; i < 10000; i++) items.push(i % 15 === 0
+        ? {id: 'b' + i, kind: 'image', text: '', hash: 'h' + i, createdAt: now - i * 420000, imagePath: '$IMAGES/img-' + i + '.png', app: {name: 'Mail', bundle: 'mail'}}
+        : {id: 'b' + i, kind: 'text', hash: 'h' + i, createdAt: now - i * 420000, app: {name: 'Mail', bundle: 'mail'}, text: 'Copie numéro ' + i});
+    const json = JSON.stringify({items, boards: [{id: 'favoris', name: 'Favoris', items: []}]});
+    const store = Object.getPrototypeOf($STATE._backend.store); store.loadState = async () => json; store.saveState = async () => {};
+    $STATE.disable(); $STATE.enable(); return true; })()" >/dev/null || fail 'the extension did not start again on 10,000 copies'
+if until_true "Boolean($STATE?._host) && JSON.parse($STATE._host.view(0, 1)).rowCount >= 10000" 600; then
+    ev "(() => { const t = $STATE._thumbnails; const read = t._read; globalThis.__pastilleReads = []; t._read = path => { globalThis.__pastilleReads.push(Number(path.match(/img-([0-9]+)/)[1])); return read(path); }; $STATE._palette.open(null); return true; })()" >/dev/null
+    until_true "$STATE._palette.isOpen && globalThis.__pastilleReads.length > 0" 50 || fail 'the first rows read no image' \
+        "$(ev "[$STATE._palette.isOpen, JSON.parse($STATE._host.view(0, 20)).rows.filter(r => r.imagePath).map(r => r.imagePath).slice(0, 2).join(','), $STATE._thumbnails.rows.size, $STATE._thumbnails._loading.size, $STATE._palette._list._canvas.get_children().length].join(' ')" || true)"
+    sleep 0.5
+    # The first opening after a start draws the rows in sight, not a cell for each of the 10,000.
+    cells="$(ev "$STATE._palette._list._canvas.get_children().length")"
+    if [[ "$cells" =~ ^[0-9]+$ && "$cells" -le 60 ]]; then ok "the first opening on 10,000 copies draws $cells cells"
+    else fail 'the first opening drew a cell for rows out of sight' "$cells cells"; fi
+    FAR="(() => { const list = $STATE._palette._list, adj = list.vadjustment;
+        const [first, end] = list._geometry.visibleRange(adj.value, adj.value + adj.page_size);
+        const reads = globalThis.__pastilleReads;
+        const far = reads.filter(n => n < first - 30 || n > end + 30);
+        return ['reads', reads.length, 'far', far.length, 'rows', first, end, 'first far', far.slice(0, 5).join(',')].join(' '); })()"
+    ev "(() => { globalThis.__pastilleReads.length = 0; const adj = $STATE._palette._list.vadjustment; adj.value = (adj.upper - adj.page_size) / 2; return true; })()" >/dev/null
+    until_true "globalThis.__pastilleReads.length > 0" 50 || true
+    sleep 1
+    far="$(ev "$FAR" | tr -d "'\"")"
+    echo "# scrolled to the middle: $far"
+    if [[ "$far" =~ ^reads\ ([1-9][0-9]*)\ far\ 0\  ]]; then ok "scrolled to the middle, it read ${BASH_REMATCH[1]} images, all near the screen"
+    else fail 'images of rows far from the screen were read' "$far"; fi
+    ev "$STATE._palette.close(); true" >/dev/null
+else fail 'the history of 10,000 copies did not load'; fi
+rm -rf "$IMAGES"
 
 # Any error of the shell's own JavaScript (not of the desktop icons' separate process) counts:
 # an error in an extension's signal handler is logged without the extension's name on its line.

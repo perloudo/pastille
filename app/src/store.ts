@@ -210,6 +210,13 @@ export class Store {
         await invoke('copy', {clip: this.content(item, options)});
     }
 
+    /** Puts several copies on the clipboard as one block, as `pasteJoined` would paste it; says how many went. */
+    async copyJoined(items: Item[], separator: string, options: PasteOptions = {}): Promise<number> {
+        const clip = joinForPaste(items, separator, options);
+        await invoke('copy', {clip});
+        return clip.files ? items.length : items.filter(i => i.kind !== 'image' && prepareForPaste(i, options).text.trim()).length;
+    }
+
     async edit(item: Item, text: string): Promise<Item> {
         const hash = await sha256(text);
         this.change(M.editItem(this.state, item.id, text, hash), {kind: 'edit'});

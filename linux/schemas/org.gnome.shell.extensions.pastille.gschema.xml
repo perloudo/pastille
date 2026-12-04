@@ -7,5 +7,10 @@
       <summary>Opens the palette</summary>
       <description>Written by Pastille from its own settings (settings.json), where the palette changes it.</description>
     </key>
+    <key name="paste-second-shortcut" type="as">
+      <default><![CDATA[[]]]></default>
+      <summary>Pastes the second copy without the palette</summary>
+      <description>Written by Pastille from its own settings (settings.json); empty, the shortcut is off.</description>
+    </key>
   </schema>
 </schemalist>

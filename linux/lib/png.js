@@ -111,3 +111,47 @@ export async function compactPng(png) {
         return png;
     }
 }
+
+/** Width and height from the IHDR chunk, or null for anything but a PNG. */
+function headerSize(png) {
+    if (png.length < 24 || !SIGNATURE.every((b, i) => png[i] === b)) return null;
+    const view = new DataView(png.buffer, png.byteOffset, png.byteLength);
+    return {width: view.getUint32(16), height: view.getUint32(20)};
+}
+
+/** Decodes `png` at `size` at most, on a GdkPixbuf thread, its proportions kept. */
+function decodeAtScale(png, size) {
+    const stream = Gio.MemoryInputStream.new_from_bytes(new GLib.Bytes(png));
+    return new Promise((resolve, reject) => {
+        GdkPixbuf.Pixbuf.new_from_stream_at_scale_async(stream, size, size, true, null, (_, result) => {
+            try {
+                resolve(GdkPixbuf.Pixbuf.new_from_stream_finish(result));
+            } catch (e) {
+                reject(e);
+            }
+        });
+    });
+}
+
+/**
+ * The image as a row shows it, `size` pixels at most on its longer side, as a PNG of a few kilobytes:
+ * what is kept ready while the palette is closed, so that it opens with its thumbnails drawn (TASK-3).
+ * An image already that small is returned as it is; null when it cannot be read.
+ * @param {Uint8Array} png
+ * @param {number} size
+ * @returns {Promise<Uint8Array|null>}
+ */
+export async function rowThumbnail(png, size) {
+    const shown = headerSize(png);
+    if (!shown) return null;
+    if (shown.width <= size && shown.height <= size) return png;
+    try {
+        const pixbuf = await decodeAtScale(png, size);
+        const sink = Gio.MemoryOutputStream.new_resizable();
+        await savePng(pixbuf, sink, [], []);
+        sink.close(null);
+        return sink.steal_as_bytes().toArray();
+    } catch {
+        return null;
+    }
+}

@@ -40,6 +40,9 @@ final class Palette: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSTextView
     private var peekFollowsKeys = false
     var onSettings: () -> Void = {}
     var onClosed: () -> Void = {}
+    /// Where the menu bar icon is now, for a palette placed again after the screens changed.
+    var iconFrame: () -> NSRect? = { nil }
+    private var openedFromIcon = false
 
     init(host: PaletteHost, backend: Backend) {
         self.host = host
@@ -48,6 +51,8 @@ final class Palette: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSTextView
                              styleMask: [.nonactivatingPanel, .borderless], backing: .buffered, defer: false)
         super.init()
         build()
+        NotificationCenter.default.addObserver(self, selector: #selector(screensChanged),
+                                               name: NSApplication.didChangeScreenParametersNotification, object: nil)
     }
 
     /// The palette's size, fixed: the web palette's.
@@ -62,6 +67,12 @@ final class Palette: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSTextView
     var debugChosenAction: Int? { overlay.drawnChoice }
     func debugRender() { render() }
     var debugCells: [NSView] { list.debugCells }
+    var debugRowsInSight: [(complete: Bool, thumbnailPixels: Int?)] { list.debugRowsInSight }
+    var debugListHeight: CGFloat { list.debugContentHeight }
+    var debugRowsHeld: Int { list.debugRowsHeld }
+    var debugIdsInSight: [String] { list.debugIdsInSight }
+    /// The panel itself, for the focus and screen tests.
+    var debugPanel: NSPanel { panel }
     /// Lays out and draws the whole window, as AppKit does before a frame reaches the screen.
     func debugDisplay() {
         debugLayout()
@@ -132,7 +143,7 @@ final class Palette: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSTextView
         list.onHover = { [weak self] index, cell in self?.hovered(index, cell) }
         list.onClick = { [weak self] index, shift, command in self?.host.click(index, shift: shift, command: command) }
         list.onLeave = { [weak self] in self?.hidePeek() }
-        list.thumbnail = { [weak self] in self?.backend.thumbnail($0) }
+        list.thumbnail = { [weak self] in self?.backend.rowThumbnail($0) }
         list.rowsAt = { [weak self] window in (try? self?.host.rows(window)) ?? [] }
         boardBar.onPick = { [weak self] in self?.host.setBoard($0) }
         boardBar.onNew = { [weak self] in self?.host.newBoard() }
@@ -204,14 +215,18 @@ final class Palette: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSTextView
 
     // MARK: Opening and closing
 
-    /// Opens under `anchor` (the menu bar icon), or centred; the palette's code resets its view.
-    func open(under anchor: NSRect?) {
-        place(under: anchor)
+    /// Opens where the person works: on the active window's screen (or the pointer's), under `anchor`
+    /// (the menu bar icon) when it is on that screen; opened `fromIcon`, under the icon. The palette's
+    /// code resets its view.
+    func open(under anchor: NSRect?, fromIcon: Bool = false) {
+        openedFromIcon = fromIcon
+        place(under: anchor, fromIcon: fromIcon)
         present()
     }
 
     /// Shows the panel where it stands, with the keyboard, and draws it.
     func present() {
+        if !panel.isVisible { fade(panel, from: 0, to: 1) }
         panel.makeKeyAndOrderFront(nil)
         panel.invalidateShadow()
         panel.makeFirstResponder(search)
@@ -225,14 +240,81 @@ final class Palette: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSTextView
         render()
     }
 
+    /// The panel goes at once, with the keyboard; only a picture of it fades out.
     func close() {
         hidePeek()
+        let picture = panel.isVisible && !Palette.reducesMotion() ? self.picture() : nil
+        stopFade()
         panel.orderOut(nil)
+        panel.alphaValue = 1
         onClosed()
+        if let picture {
+            picture.orderFront(nil)
+            fade(picture, from: 1, to: 0) { picture.orderOut(nil) }
+        }
+    }
+
+    // MARK: Fading
+
+    /// The fade on opening and closing (TASK-12): as short as the system's own, and nothing waits for
+    /// it: opened, the panel is there and takes the keys from the start; closed, it is gone at once.
+    static let fadeSeconds = 0.08
+    /// The system's Reduce motion removes the fade. Replaced in the tests.
+    static var reducesMotion: () -> Bool = { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
+    private var fadeTimer: Timer?
+
+    /// Moves `window`'s alpha from `start` to `end` over `fadeSeconds`, a step a frame, then calls `done`.
+    private func fade(_ window: NSWindow, from start: CGFloat, to end: CGFloat, done: @escaping () -> Void = {}) {
+        guard !Palette.reducesMotion() else {
+            window.alphaValue = end
+            done()
+            return
+        }
+        let began = Date()
+        window.alphaValue = start
+        let timer = Timer(timeInterval: 1.0 / 120, repeats: true) { timer in
+            let progress = min(1, Date().timeIntervalSince(began) / Palette.fadeSeconds)
+            window.alphaValue = start + (end - start) * progress
+            if progress >= 1 {
+                timer.invalidate()
+                done()
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        if window === panel { fadeTimer = timer }
+    }
+
+    private func stopFade() {
+        fadeTimer?.invalidate()
+        fadeTimer = nil
+    }
+
+    /// The panel as it is drawn now, in a window of its own that takes no keys nor clicks.
+    private func picture() -> NSWindow? {
+        guard let content = panel.contentView, let pixels = content.bitmapImageRepForCachingDisplay(in: content.bounds)
+        else { return nil }
+        content.cacheDisplay(in: content.bounds, to: pixels)
+        let image = NSImage(size: content.bounds.size)
+        image.addRepresentation(pixels)
+        let window = NSWindow(contentRect: panel.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.isOpaque = false
+        window.backgroundColor = .clear
+        window.hasShadow = panel.hasShadow
+        window.level = panel.level
+        window.ignoresMouseEvents = true
+        window.collectionBehavior = panel.collectionBehavior
+        let view = NSImageView(frame: NSRect(origin: .zero, size: content.bounds.size))
+        view.image = image
+        view.imageScaling = .scaleNone
+        window.contentView = view
+        return window
     }
 
     /// AppKit may keep the panel a while after it closes: its content goes now, with every view.
     deinit {
+        fadeTimer?.invalidate()
+        NotificationCenter.default.removeObserver(self)
         if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
         hidePeek()
         panel.delegate = nil
@@ -245,14 +327,60 @@ final class Palette: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSTextView
         close()
     }
 
-    private func place(under anchor: NSRect?) {
+    private func place(under anchor: NSRect?, fromIcon: Bool) {
         let size = panel.frame.size
-        guard let anchor, let screen = StatusItem.screen(of: anchor) else {
+        let iconScreen = anchor.flatMap { StatusItem.screen(of: $0) }
+        let screens = NSScreen.screens
+        let active = fromIcon ? iconScreen
+            : Palette.screenIndex(window: Palette.activeWindowFrame(), pointer: NSEvent.mouseLocation, among: screens.map(\.frame))
+                .map { screens[$0] }
+        if let anchor, let iconScreen, active == nil || active == iconScreen {
+            panel.setFrameOrigin(Palette.origin(of: size, under: anchor, screen: iconScreen.frame, visible: iconScreen.visibleFrame,
+                                                bar: StatusItem.bar(on: iconScreen)))
+        } else if let active {
+            panel.setFrameOrigin(Palette.origin(of: size, atTopOf: active.visibleFrame))
+        } else {
             panel.center()
-            return
         }
-        panel.setFrameOrigin(Palette.origin(of: size, under: anchor, screen: screen.frame, visible: screen.visibleFrame,
-                                            bar: StatusItem.bar(on: screen)))
+    }
+
+    /// A screen plugged in or out, or rearranged, while the palette is open: it moves to where it is seen.
+    @objc private func screensChanged() {
+        guard isOpen else { return }
+        place(under: iconFrame(), fromIcon: openedFromIcon)
+    }
+
+    /// Which of `screens` the palette opens on: the one under the active window's centre, or else the
+    /// pointer's (its top edge included); nil when neither is on a screen.
+    static func screenIndex(window: NSRect?, pointer: NSPoint, among screens: [NSRect]) -> Int? {
+        if let window, let index = screens.firstIndex(where: { $0.contains(NSPoint(x: window.midX, y: window.midY)) }) {
+            return index
+        }
+        return screens.firstIndex { $0.insetBy(dx: -1, dy: -1).contains(pointer) }
+    }
+
+    /// At the top of `visible` (a screen less its menu bar and Dock), in the middle.
+    static func origin(of size: NSSize, atTopOf visible: NSRect) -> NSPoint {
+        let gap = min(6, max(0, visible.height - size.height))
+        return NSPoint(x: visible.midX - size.width / 2, y: visible.maxY - size.height - gap)
+    }
+
+    /// The front window of the app in front, in AppKit's screen coordinates. Its bounds need no
+    /// permission (its title would). Nil when that app shows no window.
+    static func activeWindowFrame() -> NSRect? {
+        guard let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier,
+              let primary = NSScreen.screens.first,
+              let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
+                as? [[String: Any]] else { return nil }
+        for info in windows {
+            guard info[kCGWindowOwnerPID as String] as? Int32 == pid, info[kCGWindowLayer as String] as? Int == 0,
+                  let bounds = info[kCGWindowBounds as String] as? [String: Double],
+                  let x = bounds["X"], let y = bounds["Y"], let width = bounds["Width"], let height = bounds["Height"]
+            else { continue }
+            // Quartz counts from the top of the primary screen, AppKit from its bottom.
+            return NSRect(x: x, y: primary.frame.maxY - y - height, width: width, height: height)
+        }
+        return nil
     }
 
     /// Centred under `icon`, inside the visible area. A hidden menu bar keeps the icon above the

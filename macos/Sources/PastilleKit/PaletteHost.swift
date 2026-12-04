@@ -205,6 +205,10 @@ public final class PaletteHost {
 
     public func saveSettings(_ settings: Settings) { call("saveSettings", settings.json()) }
 
+    /// The second copy's global shortcut: pasted without the palette, or the palette asked for (`show_window`)
+    /// on it when it is to be seen first (TASK-5).
+    public func pasteSecond() { call("pasteSecond") }
+
     /// An event of the native side (clips, opened, search…), delivered through native.ts.
     public func emit(_ name: String, _ payload: [String: Any]? = nil) {
         let json = payload.flatMap { try? JSONSerialization.data(withJSONObject: $0) }.map { String(decoding: $0, as: UTF8.self) } ?? ""

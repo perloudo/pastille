@@ -104,6 +104,60 @@ func copy(_ text: String, ago: Double = 0) -> [String: Any] {
     #expect(backend.pasted() == ["c\nb"])
 }
 
+/// ⌘C on several copies puts them on the clipboard as one block, in the block paste's order, without
+/// pasting; the menu bar says how many (TASK-9).
+@MainActor @Test func commandCCopiesTheSelectionAsOneBlockWithoutPasting() throws {
+    let backend = FakeBackend()
+    backend.waiting = [copy("a", ago: 2), copy("b", ago: 1), copy("c")]
+    let host = try startedHost(backend)
+    settle()
+    #expect(host.key(Press(key: "a", meta: true)))
+    #expect(host.key(Press(key: "c", meta: true)))
+    settle()
+    let copied = backend.asked.filter { $0.0 == "copy" }.compactMap { ($0.1["clip"] as? [String: Any])?["text"] as? String }
+    #expect(copied == ["c\nb\na"])
+    #expect(backend.pasted().isEmpty)
+    let labels = backend.asked.filter { $0.0 == "tray_state" && $0.1.keys.contains("queue") }.map { QueueProgress(json: $0.1["queue"])?.label }
+    #expect(labels == ["3 copied"])
+}
+
+/// Every way to paste ends in one `paste` command, which closes the palette; the app in front, which
+/// the non-activating panel never left, gets ⌘V (Backend.paste, BackendPasteTests) (TASK-8).
+@MainActor @Test func everyPastePathPastesOnceWhichClosesThePalette() throws {
+    let backend = FakeBackend()
+    backend.waiting = [copy("one", ago: 2), copy("two", ago: 1),
+                       copy("three").merging(["html": "<b>three</b>"]) { a, _ in a }]
+    let host = try startedHost(backend)
+    settle()
+    func clips() -> [[String: Any]] { backend.asked.filter { $0.0 == "paste" }.compactMap { $0.1["clip"] as? [String: Any] } }
+    func top() throws -> [String] { try items(host.view()).map(\.title) }
+    // Each path is checked against the list just before it: a paste moves its copy to the top.
+    let paths: [(String, () -> Void, ([String: Any], [String]) -> Bool)] = [
+        ("↵", { _ = host.key(Press(key: "Enter")) }, { c, t in c["text"] as? String == t[0] && c["html"] != nil }),
+        ("⌥↵", { _ = host.key(Press(key: "Enter", alt: true)) }, { c, t in c["text"] as? String == t[0] && c["html"] == nil }),
+        ("⌘2", { _ = host.key(Press(key: "2", meta: true)) }, { c, t in c["text"] as? String == t[1] }),
+        ("⇧↵", {
+            _ = host.key(Press(key: "ArrowDown", shift: true))
+            _ = host.key(Press(key: "Enter", shift: true))
+        }, { c, t in t.prefix(2).contains(c["text"] as? String ?? "") }),
+        ("⌘↵ in the editor", {
+            _ = host.key(Press(key: "e", meta: true))
+            host.setOverlayQuery("edited")
+            _ = host.key(Press(key: "Enter", meta: true))
+        }, { c, _ in c["text"] as? String == "edited" }),
+    ]
+    for (name, run, expected) in paths {
+        host.emit("opened", ["at": (Date().timeIntervalSince1970 * 1000).rounded()])
+        settle()
+        let shown = try top()
+        let before = clips().count
+        run()
+        settle()
+        let sent = Array(clips().dropFirst(before))
+        #expect(sent.count == 1 && expected(sent[0], shown), "\(name): \(sent) with \(shown) on top")
+    }
+}
+
 @MainActor @Test func aKeyTypedInTheSearchFieldStaysThere() throws {
     let host = try startedHost(FakeBackend())
     settle()

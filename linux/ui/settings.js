@@ -26,13 +26,15 @@ class PastilleSettingsPane extends St.ScrollView {
     /**
      * @param {object} hooks
      *   word(key, vars), settings() -> JSON, saveSettings(json), allow(bundle), exclude(json),
-     *   runningApps() -> [{name, bundle}], paused() -> boolean, togglePause(), pretty(accel)
+     *   runningApps() -> [{name, bundle}], paused() -> boolean, togglePause(), pretty(accel),
+     *   shortcutTaken(accel) -> what in GNOME already uses it, or null
      */
     _init(hooks) {
         super._init({style_class: 'pastille-settings', hscrollbar_policy: St.PolicyType.NEVER, y_expand: true, x_expand: true});
         this._hooks = hooks;
         this._box = new St.BoxLayout({vertical: true, style_class: 'pastille-settings-box', x_expand: true});
         this.set_child(this._box);
+        /** The setting a shortcut typed now goes to ('openShortcut', 'pasteSecondShortcut'), or false. */
         this.capturing = false;
         this._addingApp = false;
     }
@@ -56,14 +58,19 @@ class PastilleSettingsPane extends St.ScrollView {
         this._box.add_child(this._choices(Object.entries(LANG_NAMES), s.lang, lang => this._save({lang})));
 
         this._box.add_child(this._heading(w('settings.open')));
-        const shortcut = new St.Button({style_class: this.capturing ? 'pastille-button capturing' : 'pastille-button',
-            label: this.capturing ? w('settings.pressShortcut') : this._hooks.pretty(s.openShortcut),
-            x_align: Clutter.ActorAlign.START, can_focus: true});
-        shortcut.connect('clicked', () => {
-            this.capturing = !this.capturing;
-            this.refresh();
-        });
-        this._box.add_child(shortcut);
+        this._box.add_child(this._shortcut('openShortcut', this._hooks.pretty(s.openShortcut)));
+
+        // Off by default; a shortcut GNOME already uses is said so (TASK-5).
+        this._box.add_child(this._heading(w('settings.pasteSecond')));
+        const second = [this._shortcut('pasteSecondShortcut', s.pasteSecondShortcut ? this._hooks.pretty(s.pasteSecondShortcut) : w('settings.off'))];
+        if (s.pasteSecondShortcut) {
+            const off = new St.Button({style_class: 'pastille-chip', label: w('settings.off'), can_focus: true});
+            off.connect('clicked', () => this._save({pasteSecondShortcut: ''}));
+            second.push(off);
+        }
+        this._box.add_child(lines(second, 2, 'pastille-settings-choices'));
+        const taken = s.pasteSecondShortcut ? this._hooks.shortcutTaken(s.pasteSecondShortcut) : null;
+        if (taken) this._box.add_child(wrapped(`${w('settings.shortcutTaken')} (${taken})`, 'pastille-settings-note'));
 
         this._box.add_child(this._heading(w('settings.keep')));
         this._box.add_child(this._choices(KEEP_DAYS.map(d => [d, w(`keep.${d}`)]), s.keepDays, keepDays => this._save({keepDays})));
@@ -112,6 +119,19 @@ class PastilleSettingsPane extends St.ScrollView {
         this._box.add_child(wrapped(view.speed, 'pastille-settings-note'));
     }
 
+    /** A shortcut as a button: clicked, the next shortcut typed replaces it. */
+    _shortcut(key, label) {
+        const listening = this.capturing === key;
+        const button = new St.Button({style_class: listening ? 'pastille-button capturing' : 'pastille-button',
+            label: listening ? this._hooks.word('settings.pressShortcut') : label,
+            x_align: Clutter.ActorAlign.START, can_focus: true});
+        button.connect('clicked', () => {
+            this.capturing = listening ? false : key;
+            this.refresh();
+        });
+        return button;
+    }
+
     _heading(text) {
         return new St.Label({text, style_class: 'pastille-settings-heading'});
     }
@@ -149,8 +169,9 @@ class PastilleSettingsPane extends St.ScrollView {
         }
         const accel = shortcutOf(event);
         if (accel?.includes('+')) {
+            const key = this.capturing;
             this.capturing = false;
-            this._save({openShortcut: accel});
+            this._save({[key]: accel});
         }
         return true;
     }

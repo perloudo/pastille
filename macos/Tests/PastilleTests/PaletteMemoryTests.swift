@@ -15,11 +15,11 @@ func footprintMB() -> Double {
     return kr == KERN_SUCCESS ? Double(info.phys_footprint) / 1_048_576 : -1
 }
 
-/// A history like a real one: 300 copies (or `count`), some links, some images.
-func realisticHistory(in dir: URL, count: Int = 300) throws {
+/// A history like a real one: 300 copies (or `count`), some links, some images (the test fixture, or `image`).
+func realisticHistory(in dir: URL, count: Int = 300, image: Data? = nil) throws {
     let images = dir.appendingPathComponent("images")
     try FileManager.default.createDirectory(at: images, withIntermediateDirectories: true)
-    let png = try Data(contentsOf: URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+    let png = try image ?? Data(contentsOf: URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
         .appendingPathComponent("PastilleKitTests/Fixtures/ocr-text.png"))
     let now = Date().timeIntervalSince1970 * 1000
     var items: [[String: Any]] = []

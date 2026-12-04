@@ -12,7 +12,8 @@ import {start} from './startup';
 import type {Tab} from './types';
 import {forgetSearches} from '@pastille/core/query';
 
-import {forgetEntries} from './entries';
+import {forgetEntries, openingItems} from './entries';
+import {shownImage} from './images';
 import {rows, type RowWindow} from './rowlist';
 import {viewModel} from './viewmodel';
 
@@ -67,9 +68,27 @@ export const host = {
         forgetEntries();
     },
 
+    /**
+     * The images of the first `count` rows an opening shows (History, nothing typed), whatever the
+     * palette shows now: the native side keeps them ready while it is closed, so that it opens with
+     * its thumbnails drawn. None while it is locked.
+     */
+    openingImages(count: number): string {
+        if (p.v.locked || !Number.isInteger(count) || count <= 0) return '[]';
+        return JSON.stringify(openingItems(p.store.state.items, count).map(shownImage).filter(Boolean));
+    },
+
     /** Rows `from` to `from + count` of the list as it was last computed, for a list being scrolled. */
     rows(from: number, count: number): string {
         return JSON.stringify(rows(p, rowWindow(from, count) ?? {from: 0, count: 0}).rows);
+    },
+
+    /**
+     * The global shortcut: pastes the history's second copy without the palette, or asks the native
+     * side to open it on that copy (`show_window`) when it is to be seen first (TASK-5).
+     */
+    pasteSecond(): void {
+        p.pasteSecond().catch(e => console.error('pastille: second copy', e));
     },
 
     /** True when the key was the palette's; false lets the field it was typed in have it. */

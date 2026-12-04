@@ -70,11 +70,13 @@ such as a CI runner, as much more time as that work takes it there; a faster mac
 | The history of the benchmark's 1,000 copies ≤ 80 KB on disk | `RestBudgetTests.swift`, `linux/test/unit.test.js` | 61 KB on macOS (LZFSE), 47 KB on GNOME (zlib) |
 | A clipboard check at rest ≤ 0.05 % of the CPU (macOS checks every 0.4 s) | `RestBudgetTests.swift` | 0.8 µs a check |
 | At rest, nothing wakes the palette more than once a minute | `linux/test/engine.test.js` | one timer, every 5 minutes |
+| Scroll 10,000 copies, a screenshot every 15: every row in sight drawn, its image decoded ≤ 64 px, ≤ 10 MB added after the first tenth | `macos/Tests/PastilleTests/ScrollBench.swift`, `linux/test/unit.test.js` | GNOME: 56 px, 0.01 MB added |
 
 The numbers of the resource budgets live in [`budgets.json`](budgets.json), read by these tests and by
 `pastille.sh`, which fails when the released app goes over one: memory at rest (22 MB) and after use
 (40 MB), CPU at rest (0.05 %), disk for 1,000 copies with their images (3.5 MB). Those four need the app
 itself running for minutes, so they are checked by hand with `pastille.sh`, not at every change.
+The scroll's two (`rowThumbnailPixels`, `scrollMemoryGrowthMB`) are checked at every change, in tests.
 
 Memory is measured in the app itself, not in a test process (which keeps what the app gives back):
 at rest under 22 MB with 10,000 copies (19 MB on the M1), and a palette let go gives its memory back

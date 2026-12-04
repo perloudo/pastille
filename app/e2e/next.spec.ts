@@ -25,6 +25,32 @@ test('PAS-42: ⌘K pastes the selection joined by commas', async ({page}) => {
     await expect.poll(async () => (await recorded(page)).pasted.at(-1)?.text).toBe('a, b');
 });
 
+test('TASK-9: ⌘C puts the selected copies on the clipboard as one block, without pasting, and says how many', async ({page}) => {
+    await start(page);
+    await copy(page, {text: 'third'}, {text: 'second'}, {text: 'first'});
+    await page.keyboard.press('Shift+ArrowDown');
+    await page.keyboard.press('Shift+ArrowDown');
+    await page.keyboard.press('ControlOrMeta+c');
+    // The order of the block paste (PAS-42 above): the list's.
+    await expect.poll(async () => (await recorded(page)).copied.at(-1)?.text).toBe('first\nsecond\nthird');
+    expect((await recorded(page)).pasted).toEqual([]);
+    await expect(status(page)).toContainText('3 copied');
+    // The native palette closes on a copy: the count is also said beside the menu bar icon, then goes.
+    await expect.poll(async () => (await recorded(page)).tray.at(-1)).toEqual({queue: '3 copied'});
+    await expect.poll(async () => (await recorded(page)).tray.at(-1), {timeout: 5000}).toEqual({queue: null});
+});
+
+test('TASK-9: ⌘K offers to copy the selection, with ⌘C beside it', async ({page}) => {
+    await start(page);
+    await copy(page, {text: 'b'}, {text: 'a'});
+    await page.keyboard.press('ControlOrMeta+a');
+    await page.keyboard.press('ControlOrMeta+k');
+    const action = page.getByRole('dialog', {name: 'Actions'}).getByText('Copy the 2 without pasting');
+    await expect(action).toBeVisible();
+    await action.click();
+    await expect.poll(async () => (await recorded(page)).copied.at(-1)?.text).toBe('a\nb');
+});
+
 test('PAS-60: filters read back as pastilles; a click removes one', async ({page}) => {
     await start(page);
     await copy(page, {text: 'invoice from notes', app: notes}, {text: 'invoice from safari', app: safari});

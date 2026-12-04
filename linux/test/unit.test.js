@@ -20,10 +20,11 @@ const {Store} = await load('lib/store.js');
 const {expand} = await load('lib/compress.js');
 const {Backend, pasteContent, queueProgress} = await load('lib/backend.js');
 const {cleanLines} = await load('lib/ocr.js');
-const {compactPng} = await load('lib/png.js');
+const {compactPng, rowThumbnail} = await load('lib/png.js');
 const {parseLink} = await load('lib/dbus.js');
 const {RowGeometry, ROW_HEIGHT, SECTION_HEIGHT} = await load('ui/rowgeometry.js');
 const P = await load('ui/preview.js');
+const {monitorFor, palettePosition} = await load('ui/placement.js');
 
 let failures = 0;
 let count = 0;
@@ -82,6 +83,24 @@ test('settings: out-of-range values take their default, duplicates go', () => {
     eq(s.excludedApps, [{name: 'Code', bundle: 'code'}]);
     eq(S.parse('{not json', ['en']).openShortcut, 'Ctrl+P');
     eq(S.parse('', ['en']).lang, 'en');
+});
+
+test('settings: the shortcut that pastes the second copy is off by default, never the opening one (TASK-5)', () => {
+    eq(S.defaults(['en']).pasteSecondShortcut, '');
+    eq(S.validated({pasteSecondShortcut: 'Ctrl+Shift+B'}, ['en']).pasteSecondShortcut, 'Ctrl+Shift+B');
+    eq(S.validated({pasteSecondShortcut: 'B'}, ['en']).pasteSecondShortcut, '');
+    eq(S.validated({openShortcut: 'Ctrl+Shift+B', pasteSecondShortcut: 'Ctrl+Shift+B'}, ['en']).pasteSecondShortcut, '');
+});
+
+test('settings: a shortcut GNOME already uses is found, whatever the order of its modifiers (TASK-5)', () => {
+    const lookups = [
+        {schema: 'org.gnome.desktop.wm.keybindings', keys: {'switch-applications': ['<Super>Tab', '<Alt>Tab'], close: ['<Alt>F4']}},
+        {schema: 'org.gnome.shell.keybindings', keys: {'toggle-message-tray': ['<Super>v', '<Super>m'], screenshot: []}},
+    ];
+    eq(S.takenBy('<Shift><Control>b', lookups), null);
+    eq(S.takenBy('<Super>V', lookups), 'org.gnome.shell.keybindings toggle-message-tray');
+    eq(S.takenBy('<Alt>F4', lookups), 'org.gnome.desktop.wm.keybindings close');
+    eq(S.takenBy('<Primary><Shift>b', [{schema: 'x', keys: {k: ['<Shift><Control>B']}}]), 'x k', 'Primary is Control');
 });
 
 test('settings: GNOME keeps no lock, so the palette never asks for what it cannot check (TASK-47)', () => {
@@ -604,6 +623,73 @@ function pngPixels(png) {
     return out;
 }
 
+/** A smooth image of any size, quick to make and to encode. */
+function gradientPng(width, height) {
+    const bytes = new Uint8Array(width * height * 3);
+    for (let y = 0; y < height; y++)
+        for (let x = 0; x < width; x++) bytes.set([x % 256, y % 256, 128], (y * width + x) * 3);
+    const pixbuf = GdkPixbuf.Pixbuf.new_from_bytes(new GLib.Bytes(bytes), GdkPixbuf.Colorspace.RGB, false, 8, width, height, width * 3);
+    return pixbuf.save_to_bufferv('png', [], [])[1];
+}
+
+test('images: the thumbnail kept ready for a row is a few kilobytes, whatever the image (TASK-3)', async () => {
+    const shot = gradientPng(3024, 1964);
+    const small = await rowThumbnail(shot, 56);
+    const size = P.pngSize(small);
+    ok(size.width === 56 && size.height === 36, JSON.stringify(size));
+    ok(small.length < 16 * 1024, `${small.length} bytes for a ${shot.length}-byte screenshot`);
+    const icon = gradientPng(40, 30);
+    eq(await rowThumbnail(icon, 56) === icon, true, 'an image already small is kept as it is');
+    eq(await rowThumbnail(new Uint8Array([1, 2, 3]), 56), null, 'unreadable');
+});
+
+// Scrolling the rows of 10,000 copies, a screenshot every 15 (TASK-7), a page of 12 rows at a time: each
+// row draws its image at row size (budgets.json, rowThumbnailPixels), the thumbnails scrolled past do not
+// pile up (scrollMemoryGrowthMB), the preview still shows the image itself, and a closed palette keeps
+// only what its next opening shows first.
+test('images: scrolling 10,000 copies draws each image at row size and keeps few of them (TASK-7)', async () => {
+    const {Thumbnails} = await load('lib/thumbnails.js');
+    const budgets = JSON.parse(new TextDecoder().decode(GLib.file_get_contents(`${repo}/benchmarks/budgets.json`)[1]));
+    const shot = gradientPng(1440, 900);
+    let redraws = 0;
+    const thumbnails = new Thumbnails({read: async () => shot, changed: () => redraws++, log: () => {}});
+    const images = Array.from({length: Math.ceil(10_000 / 15)}, (_, i) => `/images/img${i * 15}.png`);
+    const pixelsOf = icon => { const size = P.pngSize(icon.get_bytes().toArray()); return Math.max(size.width, size.height); };
+    let largest = 0;
+    let settled = -1;
+    let held = 0;
+    for (let first = 0; first < 10_000; first += 12) {
+        const inSight = images.filter((_, i) => i * 15 >= first && i * 15 < first + 12);
+        for (const path of inSight) thumbnails.row(path);
+        await thumbnails.loaded();
+        for (const path of inSight) {
+            const icon = thumbnails.row(path);
+            ok(icon, `the row of ${path} has no image once read`);
+            largest = Math.max(largest, pixelsOf(icon));
+        }
+        if (settled < 0 && first >= 1000) settled = thumbnails.heldBytes;
+        held = Math.max(held, thumbnails.heldBytes);
+    }
+    const grown = (held - settled) / 1024 / 1024;
+    print(`# scroll: largest row image ${largest} px, at most ${(held / 1024).toFixed(0)} KB held, ${grown.toFixed(2)} MB added after the first tenth`);
+    ok(largest <= budgets.rowThumbnailPixels, `a row draws an image of ${largest} px`);
+    ok(grown <= budgets.scrollMemoryGrowthMB, `scrolling added ${grown.toFixed(1)} MB after the first tenth`);
+    ok(redraws > 0, 'the rows are drawn again once their images are read');
+
+    // The preview needs the image itself.
+    ok(thumbnails.image(images[3]) === null, 'read first');
+    await thumbnails.loaded();
+    eq(P.pngSize(thumbnails.image(images[3]).get_bytes().toArray()), {width: 1440, height: 900});
+    eq(thumbnails.imageSize(images[3]), {width: 1440, height: 900});
+
+    // Closed, it keeps only the first rows' small images, and no image itself.
+    await thumbnails.keepReady(images.slice(0, 1));
+    thumbnails.release();
+    eq(thumbnails.image(images[3]), null, 'the preview image let go');
+    ok(thumbnails.row(images[0]), 'the first row is ready');
+    ok(thumbnails.heldBytes < 16 * 1024, `${thumbnails.heldBytes} bytes kept while closed`);
+});
+
 test('images: an opaque image is kept without its alpha channel and loses no pixel', async () => {
     const rgba = noisePng(255);
     const kept = await compactPng(rgba);
@@ -636,6 +722,29 @@ test('ocr: Tesseract reads the Mac app\'s test image, when it is installed', asy
     const text = await ocr.text(fixture('ocr-text.png'));
     ok(text.length > 0, 'some text read');
     print(`# read: ${JSON.stringify(text.slice(0, 60))}`);
+});
+
+// Two monitors side by side, the top bar on the left one (TASK-11).
+const left = {x: 0, y: 0, width: 1920, height: 1080};
+const right = {x: 1920, y: 0, width: 2560, height: 1440};
+const leftArea = {x: 0, y: 32, width: 1920, height: 1048};
+const icon = {x: 1700, y: 0, width: 32, height: 32};
+
+test('placement: the palette opens on the monitor of the focused window, or else the pointer\'s', () => {
+    eq(monitorFor(2, 1, 0), 1, 'the focused window wins');
+    eq(monitorFor(2, null, 1), 1, 'no focused window: the pointer');
+    eq(monitorFor(2, -1, 1), 1, 'a window on no monitor: the pointer');
+    eq(monitorFor(1, 1, 0), 0, 'a monitor unplugged since: the pointer');
+    eq(monitorFor(1, 3, 2), 0, 'neither left: the first');
+});
+
+test('placement: under the icon on its own monitor, at the top centre of another one, always inside it', () => {
+    eq(palettePosition(left, leftArea, 360, 480, icon), {x: 1536, y: 38}, 'under the icon');
+    eq(palettePosition(left, leftArea, 360, 480, {...icon, x: 1900}), {x: 1554, y: 38}, 'an icon at the edge keeps it inside');
+    eq(palettePosition(right, right, 360, 480, icon), {x: 3020, y: 6}, 'the icon is on the other monitor');
+    eq(palettePosition(right, right, 360, 480, null), {x: 3020, y: 6}, 'no icon');
+    const small = {x: 0, y: 0, width: 800, height: 400};
+    eq(palettePosition(small, small, 360, 480, null), {x: 220, y: 0}, 'a monitor shorter than the palette: from its top');
 });
 
 test('the queue: the label the palette sends is shown as it is, a short one only', () => {

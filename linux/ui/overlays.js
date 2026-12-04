@@ -218,4 +218,17 @@ class PastilleOverlayPane extends St.BoxLayout {
     captureKey(event) {
         return this._settings?.captureKey(event) ?? false;
     }
+
+    /**
+     * Tab in the settings goes to the next control of the pane (⇧Tab the one before), round, as Tab
+     * goes through a dialog: each one shows its focus, Space or Enter uses it (TASK-4). False elsewhere.
+     */
+    moveFocus(backward) {
+        if (this._kind !== 'settings' || !this._settings) return false;
+        const focus = global.stage.get_key_focus();
+        const from = this._settings.contains(focus) ? focus : null;
+        const direction = backward ? St.DirectionType.TAB_BACKWARD : St.DirectionType.TAB_FORWARD;
+        if (!this._settings.navigate_focus(from, direction, true)) this._settings.navigate_focus(null, direction, false);
+        return true;
+    }
 });

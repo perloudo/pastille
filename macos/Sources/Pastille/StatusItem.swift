@@ -29,6 +29,9 @@ final class StatusItem: NSObject, NSMenuDelegate {
         item.button?.toolTip = persists ? "Pastille" : "Pastille — \(NativeWords.unsealed(backend.settings.lang).menu)"
     }
 
+    /// For the tests: what is written beside the icon.
+    var debugTitle: String { item.button?.title ?? "" }
+
     /// Where the palette drops down from, on screen.
     var frame: NSRect? {
         guard let button = item.button, let window = button.window else { return nil }

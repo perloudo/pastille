@@ -133,6 +133,8 @@ export class Backend {
         case 'paste': return this.paste(args.clip, true);
         case 'copy': return this.paste(args.clip, false);
         case 'hide_window': this.platform.hide(); return null;
+        // The palette opened on a copy to be seen before it is pasted (TASK-5).
+        case 'show_window': this.platform.show(); return null;
         case 'tray_state':
             if (args.pasted === true) this.platform.showPasted();
             if ('queue' in args) this.platform.showQueue(queueProgress(args.queue));
@@ -152,7 +154,9 @@ export class Backend {
         // The lock is the Mac's for now (Touch ID or the password): GNOME offers no setting for it,
         // so the palette never asks. Which GNOME mechanism to use is still to be chosen (TASK-47).
         case 'authenticate': throw new Error('authenticate: no lock on GNOME yet');
-        case 'ready': return null;
+        case 'ready':
+            this.platform.ready?.();
+            return null;
         default:
             throw new Error(`unknown command ${command}`);
         }
@@ -177,6 +181,7 @@ export class Backend {
             this.platform.applyShortcut(next.openShortcut);
             this.emit('shortcuts-changed');
         }
+        if (next.pasteSecondShortcut !== previous.pasteSecondShortcut) this.platform.applyPasteSecond(next.pasteSecondShortcut);
         return next;
     }
 

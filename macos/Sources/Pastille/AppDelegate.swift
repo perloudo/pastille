@@ -16,6 +16,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var settingsWindow: SettingsWindow!
     private var hotKey: HotKey!
     private var shortcut = ""
+    /// The second copy's shortcut (TASK-5), and whether macOS took it.
+    private var secondKey: HotKey!
+    private var secondShortcut = ""
+    private var secondTaken = false
     private var poller: Timer?
     private var pasteKey: PasteKeyTap!
     private let updater = Updater.make()
@@ -51,9 +55,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         status = StatusItem(backend: backend, updater: updater, persists: store.persists)
         settingsWindow = SettingsWindow(host: host, updater: updater)
         hotKey = HotKey { [weak self] in self?.toggle() }
+        // Not while the palette is open: its keys are its own then.
+        secondKey = HotKey(id: 2) { [weak self] in if self?.palette?.isOpen != true { self?.host.pasteSecond() } }
+        settingsWindow.pasteSecondTaken = { [weak self] in self?.secondTaken ?? false }
 
         backend.onRedraw = { [weak self] in self?.palette?.setNeedsRender() }
         backend.onHide = { [weak self] in self?.palette?.close() }
+        backend.onShow = { [weak self] in if self?.palette?.isOpen != true { self?.openPalette() } }
         backend.onPasted = { [weak self] in self?.status.showPasted() }
         // In the palette's own search field, ⌘V stays a paste of text.
         pasteKey = PasteKeyTap(onPress: { [weak self] in self?.host.emit("paste-key") },
@@ -61,7 +69,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         backend.onPasteKey = { [weak self] on in if on { self?.pasteKey.arm() } else { self?.pasteKey.disarm() } }
         backend.onQueue = { [weak self] in self?.status.showQueue($0) }
         backend.onSettings = { [weak self] in self?.apply($0) }
-        status.onOpen = { [weak self] in self?.toggle() }
+        status.onOpen = { [weak self] in self?.toggle(fromIcon: true) }
         status.onSettings = { [weak self] in self?.openSettings() }
         status.onMenu = { [weak self] in self?.palette?.close() }
         settingsWindow.onChange = { [weak self] in self?.palette?.setNeedsRender() }
@@ -80,7 +88,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if !store.persists { warnUnsealed() }
         // A pastille:// link or the shortcut may have opened the palette during the wait.
         if !CommandLine.arguments.contains("--hidden") {
-            status.whenPlaced { [weak self] in if self?.palette?.isOpen != true { self?.openPalette() } }
+            status.whenPlaced { [weak self] in if self?.palette?.isOpen != true { self?.openPalette(fromIcon: true) } }
         }
         Log.info("ready")
     }
@@ -99,28 +107,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if alert.runModal() == .alertSecondButtonReturn { NSApp.terminate(nil) }
     }
 
-    /// What acts outside the palette: the shortcut that opens it.
+    /// What acts outside the palette: the shortcut that opens it, and the one that pastes the second copy.
     private func apply(_ settings: Settings) {
-        guard settings.openShortcut != shortcut else { return }
-        shortcut = settings.openShortcut
-        hotKey.register(shortcut)
+        if settings.openShortcut != shortcut {
+            shortcut = settings.openShortcut
+            hotKey.register(shortcut)
+        }
+        if settings.pasteSecondShortcut != secondShortcut {
+            secondShortcut = settings.pasteSecondShortcut
+            secondTaken = !secondKey.register(secondShortcut)
+        }
     }
 
-    private func toggle() {
-        if palette?.isOpen == true { palette?.close() } else { openPalette() }
+    /// `fromIcon` when the menu bar icon was clicked: the palette then hangs under it, on its screen.
+    private func toggle(fromIcon: Bool = false) {
+        if palette?.isOpen == true { palette?.close() } else { openPalette(fromIcon: fromIcon) }
     }
 
-    private func openPalette() {
+    private func openPalette(fromIcon: Bool = false) {
         reliefWork?.cancel()
         let palette = self.palette ?? makePalette()
         self.palette = palette
-        palette.open(under: status.frame)
+        palette.open(under: status.frame, fromIcon: fromIcon)
         status.showOpen(true)
     }
 
     private func makePalette() -> Palette {
         let palette = Palette(host: host, backend: backend)
         palette.onSettings = { [weak self] in self?.openSettings() }
+        palette.iconFrame = { [weak self] in self?.status.frame }
         palette.onClosed = { [weak self] in
             self?.status.showOpen(false)
             self?.scheduleRelief()

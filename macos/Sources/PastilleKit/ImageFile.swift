@@ -22,11 +22,14 @@ public enum ImageFile {
     }
 
     /// The pixels the palette can show of an image on its long side: a preview, two points per pixel.
-    static let shownPixels = 1024
+    public static let shownPixels = 1024
+    /// The pixels of a row's image on its long side: 24 points, two pixels per point.
+    public static let rowPixels = 48
 
-    /// The image in `data`, decoded no larger than the palette shows it, with its own size in points:
-    /// a 20-megapixel photo costs the pixels on screen, not its 80 MB of decoded pixels.
-    public static func downsampled(_ data: Data) -> (image: CGImage, size: CGSize)? {
+    /// The image in `data`, decoded no larger than the palette shows it (`maxPixels`, a preview's by
+    /// default), with its own size in points: a 20-megapixel photo costs the pixels on screen, not its
+    /// 80 MB of decoded pixels.
+    public static func downsampled(_ data: Data, maxPixels: Int = shownPixels) -> (image: CGImage, size: CGSize)? {
         guard let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
               let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
               let width = props[kCGImagePropertyPixelWidth] as? Int, let height = props[kCGImagePropertyPixelHeight] as? Int,
@@ -34,7 +37,7 @@ public enum ImageFile {
                   kCGImageSourceCreateThumbnailFromImageAlways: true,
                   kCGImageSourceCreateThumbnailWithTransform: true,
                   kCGImageSourceShouldCacheImmediately: true,
-                  kCGImageSourceThumbnailMaxPixelSize: shownPixels,
+                  kCGImageSourceThumbnailMaxPixelSize: maxPixels,
               ] as CFDictionary) else { return nil }
         // A PNG without a resolution is at 72 dpi, one pixel per point; a turned photo keeps its turn.
         let points = 72 / (props[kCGImagePropertyDPIWidth] as? Double ?? 72)
