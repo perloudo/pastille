@@ -10,6 +10,7 @@ import {prune} from '@pastille/core/retention';
 import {applyChange} from '@pastille/core/change';
 
 import {imageFileOf} from './images';
+import {boardFromFolder} from '@pastille/core/boardfolder';
 import * as U from './undo';
 import type {Clip, Item, PasteContent, State} from './types';
 
@@ -216,6 +217,24 @@ export class Store {
         return this.state.items.find(i => i.id === item.id) ?? {...item, text, hash};
     }
 
+    /** Names a copy by hand; an empty name gives its automatic title back. */
+    renameCopy(id: string, name: string): void {
+        const renamed = M.renameItem(this.state, id, name);
+        if (renamed.items.some((item, i) => item !== this.state.items[i]) || renamed.boards.some((b, i) => b !== this.state.boards[i]))
+            this.change(renamed, {kind: 'rename'});
+    }
+
+    /** Pins history copies on top until `until`, or unpins them (null). */
+    pinFor(ids: string[], until: number | null): void {
+        this.change(M.pinFor(this.state, ids, until), {kind: until === null ? 'unpinFor' : 'pinFor', n: ids.length});
+    }
+
+    /** Brings history copies back to the top, as they are; ⌘Z puts them back in their place. */
+    bringToTop(ids: string[]): void {
+        const lifted = M.bringToTop(this.state, ids, Date.now());
+        if (lifted !== this.state) this.change(lifted, {kind: 'toTop', n: ids.length});
+    }
+
     removeItems = (ids: string[]) => this.change(M.removeItems(this.state, ids), {kind: 'delete', n: ids.length});
     clearHistory = () => this.removeCopies(M.clearHistory(this.state), 'delete');
     forgetApp = (bundle: string) => this.removeCopies(M.forgetApp(this.state, bundle), 'forget');
@@ -230,8 +249,8 @@ export class Store {
     }
 
     /** The board a gesture is made on, as ⌘Z names it once the board may be gone. */
-    private boardOf(id: string): {id: string, name: string} {
-        const board = this.state.boards.find(b => b.id === id);
+    private boardOf(id: string, state: State = this.state): {id: string, name: string} {
+        const board = state.boards.find(b => b.id === id);
         if (!board) throw new Error(`pastille: no board ${id}`);
         return {id, name: board.name};
     }
@@ -328,6 +347,40 @@ export class Store {
         this.activeBoardId = id;
         this.update(M.addBoard(this.state, id, name));
         return id;
+    }
+
+    renameBoard(id: string, name: string): void {
+        const renamed = M.renameBoard(this.state, id, name);
+        if (renamed !== this.state) this.change(renamed, {kind: 'renameBoard', board: this.boardOf(id)});
+    }
+
+    /** A backup restored (TASK-38): its history and boards replace these; nothing to undo, as after a clear. */
+    restore(state: State): void {
+        this.gestures = U.EMPTY_UNDO;
+        this.update({items: state.items, boards: state.boards.length ? state.boards : M.emptyState().boards});
+        this.activeBoardId = this.state.boards[0].id;
+    }
+
+    /** Adds the board of an exported folder (TASK-37); throws, changing nothing, when it is not one. */
+    importBoard(json: string, images: Record<string, string>): string {
+        const next = boardFromFolder(this.state, json, images, () => crypto.randomUUID());
+        const board = next.boards[next.boards.length - 1];
+        this.change(next, {kind: 'importBoard', board: this.boardOf(board.id, next)});
+        return board.id;
+    }
+
+    /** Moves a board one place left or right in the order of the boards. */
+    moveBoard(id: string, step: 1 | -1): void {
+        const moved = M.moveBoard(this.state, id, step);
+        if (moved !== this.state) this.change(moved, {kind: 'moveBoard', board: this.boardOf(id)});
+    }
+
+    /** Moves a copy one place up or down on its board; false when it was already at that end. */
+    moveInBoard(boardId: string, itemId: string, step: 1 | -1): boolean {
+        const moved = M.moveInBoard(this.state, boardId, itemId, step);
+        if (moved === this.state) return false;
+        this.change(moved, {kind: 'moveCopy', board: this.boardOf(boardId)});
+        return true;
     }
 
     removeBoard(id: string): void {

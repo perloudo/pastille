@@ -83,6 +83,8 @@ final class OverlayView: NSVisualEffectView, NSTextFieldDelegate, NSTextViewDele
     private let title = NSTextField(labelWithString: "")
     private let keys = NSTextField(labelWithString: "")
     private let filter = NSTextField()
+    /// The password of a backup (TASK-38): masked, its text never copied out of the field.
+    private let secret = NSSecureTextField()
     private let choicesTable = ClickTable()
     private let choicesScroll = NSScrollView()
     private let body = NSTextField(wrappingLabelWithString: "")
@@ -121,6 +123,11 @@ final class OverlayView: NSVisualEffectView, NSTextFieldDelegate, NSTextViewDele
         filter.drawsBackground = false
         filter.focusRingType = .none
         filter.delegate = self
+        secret.font = .systemFont(ofSize: 15)
+        secret.isBordered = false
+        secret.drawsBackground = false
+        secret.focusRingType = .none
+        secret.delegate = self
         let column = NSTableColumn(identifier: .init("choice"))
         choicesTable.addTableColumn(column)
         choicesTable.headerView = nil
@@ -198,6 +205,14 @@ final class OverlayView: NSVisualEffectView, NSTextFieldDelegate, NSTextViewDele
             if editor.string != text { editor.string = text }
             arrange("edit") { stack([header(), editorScroll], fill: editorScroll, inset: 0) }
             focusTarget = editor
+        case .secret(let title, let hint, let empty):
+            self.title.stringValue = title
+            keys.stringValue = ""
+            body.stringValue = hint
+            body.font = .systemFont(ofSize: 12)
+            if empty, !secret.stringValue.isEmpty { secret.stringValue = "" }
+            arrange("secret") { stack([self.title, secret, rule(), body], fill: nil, inset: 18) }
+            focusTarget = secret
         case .access(let title, let text, let open, let copy, let waiting):
             self.title.stringValue = title
             body.stringValue = text
@@ -253,11 +268,13 @@ final class OverlayView: NSVisualEffectView, NSTextFieldDelegate, NSTextViewDele
     private func fill(_ preview: CopyPreview) -> [NSView] {
         let mono = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
         switch preview {
-        case .text(let text):
-            body.attributedStringValue = NSAttributedString(string: text, attributes: [.font: NSFont.systemFont(ofSize: 13), .foregroundColor: NSColor.labelColor])
+        case .text(let text, let found):
+            body.attributedStringValue = Self.bold(found, in: NSAttributedString(string: text, attributes: [
+                .font: NSFont.systemFont(ofSize: 13), .foregroundColor: NSColor.labelColor]), font: .boldSystemFont(ofSize: 13))
             return [body]
-        case .code(let text, let marks):
-            body.attributedStringValue = Self.coloured(text, marks, font: mono)
+        case .code(let text, let marks, let found):
+            body.attributedStringValue = Self.bold(found, in: Self.coloured(text, marks, font: mono),
+                                                   font: .monospacedSystemFont(ofSize: 12, weight: .bold))
             return [body]
         case .colour(let colour):
             swatch.layer?.backgroundColor = NSColor(hex: colour)?.cgColor
@@ -285,6 +302,16 @@ final class OverlayView: NSVisualEffectView, NSTextFieldDelegate, NSTextViewDele
         case .number: return .systemBlue
         case .comment: return .secondaryLabelColor
         }
+    }
+
+    /// The places a search found (TASK-59.5), in bold.
+    static func bold(_ found: [Found], in text: NSAttributedString, font: NSFont) -> NSAttributedString {
+        guard !found.isEmpty else { return text }
+        let out = NSMutableAttributedString(attributedString: text)
+        for place in found where place.from >= 0 && place.to <= out.length && place.from < place.to {
+            out.addAttribute(.font, value: font, range: NSRange(location: place.from, length: place.to - place.from))
+        }
+        return out
     }
 
     private static func coloured(_ text: String, _ marks: [CopyPreview.CodeMark], font: NSFont) -> NSAttributedString {
@@ -352,7 +379,7 @@ final class OverlayView: NSVisualEffectView, NSTextFieldDelegate, NSTextViewDele
     @objc private func openAccess() { warning ? onCancel() : onOpenAccess() }
     @objc private func copyOnly() { warning ? onProceed() : onCopyOnly() }
 
-    func controlTextDidChange(_ obj: Notification) { onQuery(filter.stringValue) }
+    func controlTextDidChange(_ obj: Notification) { onQuery((obj.object as? NSTextField)?.stringValue ?? filter.stringValue) }
 
     func textDidChange(_ notification: Notification) { onQuery(editor.string) }
 

@@ -18,6 +18,10 @@
     "./shield": "./src/shield.js",
     "./aitidy": "./src/aitidy.js",
     "./autotitle": "./src/autotitle.js",
-    "./highlight": "./src/highlight.js"
+    "./highlight": "./src/highlight.js",
+    "./boardfolder": "./src/boardfolder.js",
+    "./found": "./src/found.js",
+    "./backup": "./src/backup.js",
+    "./base64": "./src/base64.js"
   }
 }

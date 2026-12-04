@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: MIT
 // The palette's state and every operation on it; the keyboard, ⌘K and the mouse all come here.
 
+import {BackupFlow, type SecretStep} from './backupflow.ts';
 import {invoke} from './native';
+import {boardFolder} from '@pastille/core/boardfolder';
+import {shiftPeriod} from '@pastille/core/query';
 import {prepareSearch} from '@pastille/core/search';
 import {needsWarning} from '@pastille/core/shield';
 
@@ -12,6 +15,8 @@ import {MOD} from './platform';
 import {PasteQueue, queueLabel} from './queue';
 import {NO_MARKS, extend, keepShown, queueOrder, selectAll, toggle, type Marks} from './selection';
 import {allowApp, excludeApp, isPaused, normalizeSettings, pauseEnd, type Pause} from './settings';
+import {remember} from './recent';
+import {rowTitle} from './rowtext';
 import {Store} from './store';
 import {locksNow} from './lock';
 import {TUTORIALS} from './tutorials';
@@ -42,6 +47,10 @@ export interface ViewState {
     overlayIndex: number;
     /** What the edit overlay and the permission card work on. */
     subject: Item | null;
+    /** What the rename sheet names: a copy, or a board. */
+    renaming: RenameTarget | null;
+    /** The step of the password field of a backup or a restore (TASK-38). */
+    secret: SecretStep | null;
     pendingOriginal: boolean;
     /** Why the paste waiting for a confirmation looks dangerous. */
     risks: string[];
@@ -65,14 +74,19 @@ export interface ViewState {
 
 export type OcrEngine = 'vision' | 'tesseract' | 'none';
 
+/** What the rename sheet names, by id. */
+type RenameTarget = {copy: string} | {board: string};
+
 const today = () => new Date().toDateString();
 
 export class Palette {
     readonly store = new Store();
+    /** ⌘K → Back up the history… and Restore a backup… (TASK-38). */
+    readonly backup = new BackupFlow(this);
     settings: Settings = normalizeSettings({});
     v: ViewState = {
         tab: 'history', query: '', focus: 0, marks: NO_MARKS,
-        overlay: null, overlayQuery: '', overlayIndex: 0, subject: null, pendingOriginal: false, risks: [], boardOnly: false, boardGoto: false, tutorial: null,
+        overlay: null, overlayQuery: '', overlayIndex: 0, subject: null, renaming: null, secret: null, pendingOriginal: false, risks: [], boardOnly: false, boardGoto: false, tutorial: null,
         flash: null, tip: Date.now() % TIPS.length, ignored: {day: today(), secret: 0, excluded: 0},
         openTimes: [], shortcut: '', ocrEngine: 'vision', locked: false,
     };
@@ -85,6 +99,10 @@ export class Palette {
     private flashTimer = 0;
     private prepareTimer = 0;
     private accessTimer = 0;
+    /** The searches used lately, the latest first: in memory only, forgotten with the history. */
+    private recentSearches: string[] = [];
+    /** Which recent search ↑ put in the field, while it is still there. */
+    private recalled = -1;
     /** The paste a risk card holds back until the person confirms it. */
     private heldPaste: (() => Promise<void>) | null = null;
     private pauseTimer = 0;
@@ -116,10 +134,11 @@ export class Palette {
     refresh(): void {
         const {store, v} = this;
         // Dates (today, yesterday, a day filter) move on with the minute.
-        const key = [store.state, v.tab, v.query, store.activeBoardId, Math.floor(Date.now() / 60_000), v.locked];
+        const key = [store.state, v.tab, v.query, store.activeBoardId, Math.floor(Date.now() / 60_000), v.locked,
+            this.settings.rankByUse];
         if (key.some((part, i) => part !== this.listKey[i])) {
             this.sections = v.locked ? [] : v.tab === 'history'
-                ? historySections(store.state.items, {text: v.query}, store.favouriteItems)
+                ? historySections(store.state.items, {text: v.query}, store.favouriteItems, {rankByUse: this.settings.rankByUse})
                 : plainSection(store.activeItems, v.query);
             this.entries = flatten(this.sections);
             this.entryIds = null;
@@ -300,6 +319,46 @@ export class Palette {
         this.redraw();
     }
 
+    /** A search that led to a paste or a copy: ↑ in an empty field brings it back. */
+    private rememberSearch(): void {
+        this.recentSearches = remember(this.recentSearches, this.v.query);
+    }
+
+    /** Whether ↑ would recall a search: on the first row, with the field empty or holding the one recalled. */
+    canRecall(): boolean {
+        const shown = this.recentSearches[this.recalled];
+        const field = this.v.query === '' || (shown !== undefined && this.v.query === shown);
+        return this.v.tab === 'history' && this.v.focus === 0 && field && this.recentSearches.length > (this.v.query === '' ? 0 : this.recalled + 1);
+    }
+
+    /** ↑ in an empty field: the latest search used; ↑ again, the one before. */
+    recall(): void {
+        const next = this.v.query === '' ? 0 : this.recalled + 1;
+        const query = this.recentSearches[next];
+        if (query === undefined) return;
+        this.recalled = next;
+        Object.assign(this.v, {query, focus: 0});
+        this.redraw();
+    }
+
+    /** Whether the history search names a day, a week or a month that ⌥← ⌥→ can step. */
+    canShiftPeriod(): boolean {
+        return this.v.tab === 'history' && shiftPeriod(this.v.query, 1) !== null;
+    }
+
+    /** ⌥← ⌥→: the day, week or month of the search before or after, written out (TASK-34). */
+    shiftPeriod(step: 1 | -1): void {
+        const query = shiftPeriod(this.v.query, step);
+        if (query !== null) this.setQuery(query);
+    }
+
+    /** The history is cleared: the searches made in it go too. */
+    clearHistory(): void {
+        this.store.clearHistory();
+        this.recentSearches = [];
+        this.recalled = -1;
+    }
+
     focusAt(index: number): void {
         if (index !== this.v.focus) {
             this.v.focus = index;
@@ -364,8 +423,97 @@ export class Palette {
     closeOverlay(): void {
         clearInterval(this.accessTimer);
         this.heldPaste = null;
-        Object.assign(this.v, {overlay: null, overlayQuery: '', overlayIndex: 0, boardOnly: false, boardGoto: false});
+        Object.assign(this.v, {overlay: null, overlayQuery: '', overlayIndex: 0, boardOnly: false, boardGoto: false, renaming: null, secret: null});
+        this.backup.forget();
         this.redraw();
+    }
+
+    /** ⌘K « Pin on top for an hour / until tomorrow »: the copies sit on top until then; null unpins them. */
+    pinFor(until: Pause | null, items = this.targets()): void {
+        if (!items.length) return;
+        this.store.pinFor(items.map(i => i.id), until === null ? null : pauseEnd(until, Date.now()));
+        Object.assign(this.v, {marks: NO_MARKS, focus: 0});
+        this.flash(plural(this.w, until === null ? 'flash.unpinnedFor' : 'flash.pinnedFor', items.length, {mod: MOD}));
+    }
+
+    /** ⌘K « Bring to the top »: the copies go back to the top of the history, the focus with them. */
+    bringToTop(items = this.targets()): void {
+        if (!items.length) return;
+        this.store.bringToTop(items.map(i => i.id));
+        Object.assign(this.v, {marks: NO_MARKS, focus: 0});
+        this.flash(plural(this.w, 'flash.toTop', items.length, {mod: MOD}));
+    }
+
+    /** ⌘K « Rename… »: a sheet with the name the row shows now, to change it. */
+    rename(item: Item | undefined): void {
+        if (!item) return;
+        Object.assign(this.v, {overlay: 'rename', renaming: {copy: item.id}, overlayIndex: 0,
+            overlayQuery: rowTitle(item, this.settings, this.w)});
+        this.redraw();
+    }
+
+    /** ⌘K « Rename the board… »: the same sheet, with the board's name. */
+    renameBoard(): void {
+        const board = this.store.activeBoard;
+        Object.assign(this.v, {overlay: 'rename', renaming: {board: board.id}, overlayIndex: 0, overlayQuery: this.boardName(board)});
+        this.redraw();
+    }
+
+    /** ↵ in the rename sheet: the copy or the board takes the name typed; ⌘Z gives the old one back. */
+    saveRename(name: string): void {
+        const target = this.v.renaming;
+        this.closeOverlay();
+        if (!target) return;
+        if ('copy' in target) this.store.renameCopy(target.copy, name);
+        else if (name.trim()) this.store.renameBoard(target.board, name);
+        else return;
+        this.flash(this.w('flash.renamed', {mod: MOD}));
+    }
+
+    /** ⌥← ⌥→ on Boards: the board shown moves one place in the order of the boards. */
+    moveBoard(step: 1 | -1): void {
+        if (this.v.tab !== 'boards') return;
+        this.store.moveBoard(this.store.activeBoard.id, step);
+    }
+
+    /** ⌘K → Export the board: board.md, board.json and its images, in a folder the native side picks (TASK-37). */
+    async exportBoard(): Promise<void> {
+        const board = this.store.activeBoard;
+        if (typeof board.query === 'string') return;
+        try {
+            const where = await invoke<string | null>('export_board', {...boardFolder({...board, name: this.boardName(board)})});
+            if (where) this.flash(this.w('flash.exported', {where}));
+        } catch (e) {
+            console.error('pastille: export failed', e);
+            this.flash(this.w('flash.exportFailed'));
+        }
+    }
+
+    /** ⌘K → Import a board: the folder of an exported board comes back as a new board, ⌘Z takes it away. */
+    async importBoard(): Promise<void> {
+        try {
+            const got = await invoke<{json: string, images: Record<string, string>} | null>('import_board');
+            if (!got) return;
+            const id = this.store.importBoard(got.json, got.images ?? {});
+            this.store.activeBoardId = id;
+            this.setTab('boards');
+            this.flash(this.w('flash.imported', {mod: MOD}));
+        } catch (e) {
+            console.error('pastille: import failed', e);
+            this.flash(this.w('flash.importFailed'));
+        }
+    }
+
+    /** ⌥↑ ⌥↓ on a board: the focused copy moves one place, and the focus with it. */
+    moveCopy(step: 1 | -1): void {
+        const board = this.store.activeBoard;
+        const item = itemsOf(this.focused)[0];
+        if (this.v.tab !== 'boards' || typeof board.query === 'string' || !item) return;
+        if (this.store.moveInBoard(board.id, item.id, step)) {
+            this.refresh();
+            this.v.focus = Math.max(0, this.entries.findIndex(e => e.item.id === item.id));
+            this.redraw();
+        }
     }
 
     // ── Operations ──────────────────────────────────────────────────────────
@@ -406,6 +554,7 @@ export class Palette {
 
     async paste(item: Item | undefined, original = false, confirmed = false): Promise<void> {
         if (!item) return;
+        this.rememberSearch();
         if (!(await invoke<boolean>('accessibility_status')))
             return this.askAccess(item, original);
         const target = await this.target();
@@ -430,6 +579,7 @@ export class Palette {
     /** ⇧↵: the selected copies go one by one; the first now, each next one at the paste key of any app. */
     async pasteOneByOne(items = queueOrder(this.v.marks, this.targets()), confirmed = false): Promise<void> {
         if (items.length < 2) return this.paste(items[0]);
+        this.rememberSearch();
         if (!(await invoke<boolean>('accessibility_status')))
             return this.askAccess(items[0], false);
         const target = await this.target();
@@ -479,6 +629,7 @@ export class Palette {
     async copy(items = this.targets(), original = false): Promise<void> {
         const item = items[0];
         if (!item) return;
+        this.rememberSearch();
         try {
             await this.store.copy(item, this.pasteOptions(original, undefined, item));
             this.flash(this.w('flash.copied'));
@@ -490,6 +641,7 @@ export class Palette {
     /** Several copies, in the order shown, pasted as one block. */
     async pasteJoined(separator: string, original = false, items = this.targets(), confirmed = false): Promise<void> {
         if (!items.length) return;
+        this.rememberSearch();
         if (!(await invoke<boolean>('accessibility_status')))
             return this.askAccess(items[0], original);
         const target = await this.target();
@@ -505,6 +657,7 @@ export class Palette {
 
     async pasteRead(item: Item | undefined): Promise<void> {
         if (!item?.ocrText) return;
+        this.rememberSearch();
         if (!(await invoke<boolean>('accessibility_status')))
             return this.askAccess(item, false);
         try {
@@ -577,6 +730,10 @@ export class Palette {
             return plural(this.w, `gesture.${gesture.kind}`, gesture.n, {board: this.boardName(gesture.board)});
         case 'removeBoard': return this.w('gesture.removeBoard', {board: this.boardName(gesture.board)});
         case 'edit': return this.w('gesture.edit');
+        case 'rename': return this.w('gesture.rename');
+        case 'toTop': case 'pinFor': case 'unpinFor': return plural(this.w, `gesture.${gesture.kind}`, gesture.n);
+        case 'renameBoard': case 'moveBoard': case 'moveCopy': case 'importBoard':
+            return this.w(`gesture.${gesture.kind}`, {board: this.boardName(gesture.board)});
         default: {
             const never: never = gesture;
             return never;
@@ -615,6 +772,8 @@ export class Palette {
     }
 
     async saveEdit(text: string): Promise<void> {
+        if (this.v.overlay === 'rename') return this.saveRename(text);
+        if (this.v.overlay === 'secret') return this.backup.entered(text);
         const item = this.v.subject;
         if (!item) return;
         const edited = await this.store.edit(item, text);
@@ -685,6 +844,10 @@ export class Palette {
             break;
         }
         case 'board': this.stepBoard(c.step); break;
+        case 'moveBoard': this.moveBoard(c.step); break;
+        case 'moveCopy': this.moveCopy(c.step); break;
+        case 'recall': this.recall(); break;
+        case 'shiftPeriod': this.shiftPeriod(c.step); break;
         }
     }
 }

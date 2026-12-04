@@ -12,6 +12,7 @@
         "linux/extension.js",
         "linux/lib/*.js",
         "linux/ui/*.js",
+        "linux/picker/*.js",
         "linux/vendor/noble.entry.js",
         "linux/test/**/*.js"
       ],

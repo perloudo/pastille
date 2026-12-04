@@ -106,6 +106,8 @@ final class ItemCell: NSTableCellView {
     required init?(coder: NSCoder) { fatalError("not from a nib") }
 
     private static let monoFont = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
+    /// The places of the title shown in bold, to set the title again only when they change.
+    private var shownFound: [Found] = []
     private static let textFont = NSFont.systemFont(ofSize: 13)
     /// One symbol image per kind of copy, made once rather than for every row at every key.
     private static var symbols: [String: NSImage] = [:]
@@ -120,9 +122,21 @@ final class ItemCell: NSTableCellView {
     /// Sets what changed only: a text or a font set again, even unchanged, lays the row out again.
     func show(_ row: ViewRow.Item, thumbnail: NSImage?) {
         let focused = row.focused
-        if title.stringValue != row.title { title.stringValue = row.title }
         let font = row.mono ? ItemCell.monoFont : ItemCell.textFont
-        if title.font != font { title.font = font }
+        let found = row.found ?? []
+        if !found.isEmpty {
+            // The places a search found, in bold (TASK-59.5).
+            if title.stringValue != row.title || shownFound != found || title.font != font {
+                let bold = row.mono ? NSFont.monospacedSystemFont(ofSize: 12, weight: .bold) : NSFont.boldSystemFont(ofSize: 13)
+                title.font = font
+                title.attributedStringValue = OverlayView.bold(found, in: NSAttributedString(string: row.title, attributes: [
+                    .font: font, .foregroundColor: title.textColor ?? .labelColor]), font: bold)
+            }
+        } else if title.stringValue != row.title || !shownFound.isEmpty || title.font != font {
+            title.stringValue = row.title
+            title.font = font
+        }
+        shownFound = found
         if detail.stringValue != row.detail { detail.stringValue = row.detail }
         if number.stringValue != row.number ?? "" { number.stringValue = row.number ?? "" }
         number.textColor = focused ? .secondaryLabelColor : .tertiaryLabelColor

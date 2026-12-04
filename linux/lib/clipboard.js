@@ -6,28 +6,11 @@ import GLib from 'gi://GLib';
 import Gio from 'gi://Gio';
 import Meta from 'gi://Meta';
 
-import {
-    FILE_TYPES, HTML_TYPE, IMAGE_TYPE, TEXT_TYPES, decodeText, filesClip, firstOf, pathsFromUris, sha256Hex, textClip,
-    uriList,
-} from './clips.js';
-import {compactPng} from './png.js';
+import {formatFor, readClip} from './clips.js';
 
 const CLIPBOARD = Meta.SelectionType.SELECTION_CLIPBOARD;
 /** A copy larger than this is not read (an image of a whole screen at 2× stays well under). */
 const MAX_READ = 64 * 1024 * 1024;
-
-const enc = new TextEncoder();
-
-/**
- * The one format written for what the palette pastes. The shell offers one format per content
- * from JavaScript (Meta.SelectionSourceMemory: GJS cannot write a selection source of its own),
- * so text goes without its HTML form, and files as a URI list, which Files and GTK apps read.
- */
-export function formatFor(content, png) {
-    if (png) return [IMAGE_TYPE, png];
-    if (content.files?.length) return ['text/uri-list', enc.encode(uriList(content.files))];
-    return ['text/plain;charset=utf-8', enc.encode(content.text ?? '')];
-}
 
 export class Clipboard {
     /**
@@ -92,33 +75,9 @@ export class Clipboard {
         });
     }
 
-    /** Files, else text (with its HTML), else an image: what the copy is. */
-    async read(types, saveImage) {
-        const fileType = firstOf(types, FILE_TYPES);
-        if (fileType) {
-            const files = pathsFromUris(decodeText(await this.transfer(fileType)));
-            const clip = filesClip(files);
-            if (clip) return clip;
-        }
-        const textType = firstOf(types, TEXT_TYPES);
-        if (textType) {
-            const clip = textClip(decodeText(await this.transfer(textType)));
-            if (clip) {
-                if (types.includes(HTML_TYPE)) {
-                    const html = decodeText(await this.transfer(HTML_TYPE).catch(() => new Uint8Array()));
-                    if (html.trim()) clip.html = html;
-                }
-                return clip;
-            }
-        }
-        if (types.includes(IMAGE_TYPE)) {
-            const copied = await this.transfer(IMAGE_TYPE);
-            if (!copied.length) return null;
-            const png = await compactPng(copied);
-            const imagePath = await saveImage(png);
-            return {kind: 'image', text: '', hash: sha256Hex(png), imagePath};
-        }
-        return null;
+    /** Files, else text (with its HTML), else an image: what the copy is (clips.js reads it). */
+    read(types, saveImage) {
+        return readClip(types, mimetype => this.transfer(mimetype), saveImage);
     }
 
     /** Puts the content on the clipboard; the copy it makes is known as Pastille's own. */

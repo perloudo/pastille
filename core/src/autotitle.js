@@ -58,16 +58,20 @@ function json(text) {
 }
 
 const ERROR_LINE = /^(?:[\w.$]+\.)?\w*(?:Error|Exception)\b(?::.*)?$/;
+// Java names the thread before the exception: "Exception in thread "main" java.lang.…Exception: …".
+const JAVA_THREAD = /^Exception in thread "[^"]*"\s+/;
+
+const TRACE_LINE = /^Traceback\b|^\s*at\s+\S+\s*\(|^Exception in thread|^\w*(?:Error|Exception)\b/;
 
 function error(text) {
     const all = lines(text);
-    if (!all.some(l => /^Traceback\b|^\s*at\s+\S+\s*\(|^Exception in thread|^\w*(?:Error|Exception)\b/.test(l)))
+    if (!all.some(l => TRACE_LINE.test(l)))
         return null;
-    const found = all.filter(l => ERROR_LINE.test(l));
+    const found = all.map(l => l.replace(JAVA_THREAD, '')).filter(l => ERROR_LINE.test(l));
     return found.length ? found[found.length - 1] : null;
 }
 
-const CALLABLE = /^(?:export\s+)?(?:default\s+)?(?:public\s+|private\s+|internal\s+|static\s+|async\s+|override\s+|@\w+\s+)*(?:function\*?|def|func|fn)\s+([A-Za-z_$][\w$]*)/;
+const CALLABLE = /^(?:export\s+)?(?:default\s+)?(?:public\s+|private\s+|internal\s+|static\s+|async\s+|override\s+|pub(?:\([\w:]+\))?\s+|@\w+\s+)*(?:function\*?|def|func|fn)\s+([A-Za-z_$][\w$]*)/;
 const TYPE = /^(?:export\s+)?(?:default\s+)?(?:public\s+|private\s+|internal\s+|final\s+|abstract\s+|open\s+)*(class|struct|interface|enum|protocol|trait|actor)\s+([A-Za-z_$][\w$]*)/;
 const ARROW = /^(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s+)?(?:\([^)]*\)|[A-Za-z_$][\w$]*)\s*=>/;
 
@@ -83,8 +87,9 @@ function declaration(text) {
     return null;
 }
 
-function sql(text) {
-    const verb = text.trim().match(/^(SELECT|INSERT|UPDATE|DELETE|CREATE|ALTER|DROP|WITH)\b/i);
+function sql(text, anyCase = true) {
+    const verb = text.trim().match(anyCase ? /^(SELECT|INSERT|UPDATE|DELETE|CREATE|ALTER|DROP|WITH)\b/i
+        : /^(SELECT|INSERT|UPDATE|DELETE|CREATE|ALTER|DROP|WITH)\b/);
     if (!verb)
         return null;
     const table = text.match(/\b(?:FROM|INTO|UPDATE|TABLE)\s+([\w."]+)/i);
@@ -92,12 +97,16 @@ function sql(text) {
 }
 
 const RULES = [subject, heading, json, error, sql, declaration];
+// A copy read as text may still be JSON on one line, a trace or a query: those rules cannot mistake
+// prose for one. A query must then start with its verb in capitals ("Update the plan from…" is prose),
+// and no declaration is looked for.
+const TEXT_RULES = [subject, heading, json, error, text => sql(text, false)];
 
 /** The title rules find for a long copy, or null; short copies need none. */
 export function ruleTitle(item) {
     if (!needsTitle(item))
         return null;
-    const rules = item.kind === 'code' ? RULES : [subject, heading];
+    const rules = item.kind === 'code' ? RULES : TEXT_RULES;
     for (const rule of rules) {
         const found = rule(item.text);
         if (found?.trim())

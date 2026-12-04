@@ -1,11 +1,10 @@
 // SPDX-License-Identifier: MIT
-// One filter grammar for every search: app:Mail, type:lien, a day (hier, lundi, today), and the
-// words to find. Words in quotes are searched as they are, never read as a filter.
+// One filter grammar for every search: app:Mail, type:lien, a day (hier, lundi, today), a period
+// (date:2026-11-28, week, mois:2026-11), pasted (collé), and the words to find. Words in quotes are searched as they are, never read as a filter.
 
 import {forgetSearchTexts, normalize, search} from './search.js';
 import {recognize} from './recognize.js';
-
-const DAY_MS = 86_400_000;
+import {periodBounds, readPeriod, stepPeriod, writePeriod} from './period.js';
 
 const KIND_WORDS = {
     text: 'text', texte: 'text', textes: 'text',
@@ -15,6 +14,9 @@ const KIND_WORDS = {
     file: 'file', files: 'file', fichier: 'file', fichiers: 'file',
     colour: 'colour', colours: 'colour', color: 'colour', colors: 'colour', couleur: 'colour', couleurs: 'colour',
 };
+
+/** The word that keeps the copies pasted, the latest pasted first (TASK-59.4). */
+const PASTED_WORDS = new Set(['pasted', 'colle', 'colles', 'collee', 'collees']);
 
 const WEEKDAYS = [
     ['sunday', 'dimanche'], ['monday', 'lundi'], ['tuesday', 'mardi'], ['wednesday', 'mercredi'],
@@ -33,10 +35,10 @@ function daysBack(word, now) {
     return (new Date(now).getDay() - weekday + 7) % 7;
 }
 
-function startOfDay(ts) {
-    const d = new Date(ts);
-    d.setHours(0, 0, 0, 0);
-    return d.getTime();
+/** The start of the day `back` days before `now`, in local time. */
+function daysBefore(now, back) {
+    const d = new Date(now);
+    return new Date(d.getFullYear(), d.getMonth(), d.getDate() - back);
 }
 
 /** Splits the text into tokens; a quoted part stays one literal token. */
@@ -59,21 +61,22 @@ function readFilter(token, now) {
         const kind = KIND_WORDS[word.slice(5)];
         return kind ? {type: 'kind', kind} : {type: 'unknown'};
     }
+    if (PASTED_WORDS.has(word))
+        return {type: 'pasted'};
     const back = daysBack(word, now);
-    if (back >= 0) {
-        const from = startOfDay(now) - back * DAY_MS;
-        return {type: 'day', from: startOfDay(from), to: startOfDay(from + DAY_MS + DAY_MS / 2)};
-    }
-    return null;
+    const period = back >= 0
+        ? {unit: 'day', start: daysBefore(now, back), name: 'date'}
+        : readPeriod(word, now);
+    return period ? {type: 'day', ...periodBounds(period), period} : null;
 }
 
 /**
  * @param {string} text what was typed
  * @param {number} [now]
- * @returns {{words: string, app: string|null, kind: string|null, from: number|null, to: number|null}}
+ * @returns {{words: string, app: string|null, kind: string|null, from: number|null, to: number|null, pasted: boolean}}
  */
 export function parseQuery(text, now = Date.now()) {
-    const q = {words: '', app: null, kind: null, from: null, to: null};
+    const q = {words: '', app: null, kind: null, from: null, to: null, pasted: false};
     const words = [];
     for (const token of tokenize(text ?? '')) {
         const f = readFilter(token, now);
@@ -86,6 +89,8 @@ export function parseQuery(text, now = Date.now()) {
         } else if (f.type === 'day') {
             q.from = f.from;
             q.to = f.to;
+        } else if (f.type === 'pasted') {
+            q.pasted = true;
         }
     }
     return {...q, words: words.join(' ').trim()};
@@ -114,7 +119,8 @@ function ofKind(item, kind) {
 
 /** Whether an item passes the filters of a parsed query (its words are matched by `search`). */
 export function matchesQuery(item, q) {
-    return (!q.app || fromApp(item, q.app)) &&
+    return (!q.pasted || item.usedAt !== undefined) &&
+        (!q.app || fromApp(item, q.app)) &&
         (!q.kind || ofKind(item, q.kind)) &&
         (q.from === null || copiedBetween(item, q.from, q.to));
 }
@@ -129,8 +135,9 @@ export function findItems(items, text, now = Date.now()) {
     const known = found.get(items);
     if (known && known.text === text && known.minute === minute) return known.result;
     const q = parseQuery(text, now);
-    const filtered = q.app || q.kind || q.from !== null;
-    const result = search(filtered ? items.filter(i => matchesQuery(i, q)) : items, q.words);
+    const filtered = q.app || q.kind || q.from !== null || q.pasted;
+    const matched = search(filtered ? items.filter(i => matchesQuery(i, q)) : items, q.words);
+    const result = q.pasted ? [...matched].sort((a, b) => b.usedAt - a.usedAt) : matched;
     found.set(items, {text, minute, result});
     return result;
 }
@@ -151,4 +158,17 @@ export function describeFilters(text, now = Date.now()) {
         const without = tokens.filter((_, j) => j !== i).map(t => t.raw).join(' ');
         return [{token: token.raw, type: f.type, without}];
     });
+}
+
+/**
+ * The search with its period stepped `step` days, weeks or months on, written out (⌥← ⌥→,
+ * TASK-34): "invoice today" becomes "invoice date:2026-12-01". Null when it names no period.
+ */
+export function shiftPeriod(text, step, now = Date.now()) {
+    const tokens = tokenize(text ?? '');
+    const at = tokens.findLastIndex(token => readFilter(token, now)?.type === 'day');
+    if (at < 0)
+        return null;
+    const moved = writePeriod(stepPeriod(readFilter(tokens[at], now).period, step));
+    return tokens.map((token, i) => i === at ? moved : token.raw).join(' ');
 }

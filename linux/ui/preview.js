@@ -13,16 +13,35 @@ const CODE_COLOURS = {keyword: '#c061cb', string: '#e66100', number: '#3584e4', 
 
 const markupOf = text => GLib.markup_escape_text(text, -1);
 
-/** Code as Pango markup, each coloured piece (UTF-16 offsets, as JavaScript counts) in its colour. */
-export function codeMarkup(text, marks) {
-    let at = 0;
-    let markup = '';
-    for (const {from, to, token} of marks) {
-        markup += `${markupOf(text.slice(at, from))}<span foreground="${CODE_COLOURS[token]}">${markupOf(text.slice(from, to))}</span>`;
-        at = to;
-    }
-    return markup + markupOf(text.slice(at));
+/** The range of a sorted list that holds offset `at`, moving the list's cursor forward only. */
+function holding(list, cursor, at) {
+    while (cursor.i < list.length && list[cursor.i].to <= at) cursor.i++;
+    const range = list[cursor.i];
+    return range && range.from <= at ? range : null;
 }
+
+/**
+ * Text as Pango markup (UTF-16 offsets, as JavaScript counts): each coloured piece of code in its
+ * colour, each place a search found (TASK-59.5) in bold, the rest escaped.
+ */
+export function codeMarkup(text, marks, found = []) {
+    const cuts = [...new Set([0, text.length, ...marks.flatMap(m => [m.from, m.to]), ...found.flatMap(f => [f.from, f.to])])]
+        .filter(at => at >= 0 && at <= text.length).sort((a, b) => a - b);
+    const [inMark, inFound] = [{i: 0}, {i: 0}];
+    let markup = '';
+    for (let k = 0; k + 1 < cuts.length; k++) {
+        const [from, to] = [cuts[k], cuts[k + 1]];
+        let piece = markupOf(text.slice(from, to));
+        const mark = holding(marks, inMark, from);
+        if (mark) piece = `<span foreground="${CODE_COLOURS[mark.token]}">${piece}</span>`;
+        if (holding(found, inFound, from)) piece = `<b>${piece}</b>`;
+        markup += piece;
+    }
+    return markup;
+}
+
+/** Text as Pango markup, the places a search found in bold. */
+export const foundMarkup = (text, found) => codeMarkup(text, [], found);
 
 /** A file's two lines: its name, then its folder and, for a file still there, its size as GNOME writes it. */
 export function fileLines({path, name, folder}) {

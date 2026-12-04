@@ -78,14 +78,25 @@ export function collapsedStart(text: string, max: number): string {
 
 export function rowTitle(item: Item, s: RowSettings, w: Words): string {
     if (isHidden(item, s)) return maskSecret(item.text);
+    if (item.name) return item.name;
     if (item.kind === 'image') return imageTitle(item.ocrText) ?? w('kind.image');
     if (item.kind === 'file') return recognize(item).fileNames?.join(', ') || item.text;
     return longTitle(item) ?? collapsedStart(item.text, 240);
 }
 
+/** Until when a copy stays pinned on top, as its row says it; empty once the pin has ended. */
+function pinnedText(item: Item, w: Words, now: number): string {
+    if (item.pinnedUntil === undefined || item.pinnedUntil <= now) return '';
+    const until = new Date(item.pinnedUntil);
+    const tomorrow = new Date(now);
+    tomorrow.setHours(24, 0, 0, 0);
+    if (until.getTime() === tomorrow.getTime()) return w('detail.pinnedTomorrow');
+    return w('detail.pinned', {time: until.toLocaleTimeString(w('lang.code'), {hour: '2-digit', minute: '2-digit', hourCycle: 'h23'})});
+}
+
 export function rowDetail(item: Item, s: RowSettings, w: Words, now = Date.now()): string {
     const seen = recognize(item);
-    const parts = [item.app?.name, item.source?.title, ago(item.createdAt, w, now), seen.domain, seen.email,
+    const parts = [pinnedText(item, w, now), item.app?.name, item.source?.title, ago(item.createdAt, w, now), seen.domain, seen.email,
         item.copies && item.copies > 1 ? w('detail.copies', {n: item.copies}) : '',
         s.hideSecrets && looksOneTime(item.text) && !item.starred ? w('detail.oneTime') : '',
         seen.fileNames && seen.fileNames.length > 1 ? plural(w, 'detail.files', seen.fileNames.length) : '',
@@ -99,5 +110,7 @@ export function sectionTitle(section: Section, w: Words): string {
     if (section.key === 'favourites') return w('section.favourites');
     if (section.key === 'results') return plural(w, 'results', section.count);
     if (section.key === 'plain') return '';
+    if (section.key === 'pinned') return w('section.pinned');
+    if (section.key === 'byUse') return w('section.byUse');
     return w(`day.${section.key}`);
 }

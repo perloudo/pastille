@@ -4,6 +4,7 @@
 
 import AppKit
 import PastilleKit
+import UniformTypeIdentifiers
 
 final class Backend: HostBackend {
     let store: Store
@@ -24,6 +25,12 @@ final class Backend: HostBackend {
     private(set) var skipsNextCopy = false
     private let ocrQueue = DispatchQueue(label: "pastille.ocr", qos: .utility)
     private let thumbnails = NSCache<NSString, NSImage>()
+    /// The folder a board is exported to, or imported from (TASK-37): the person picks it, nil when
+    /// cancelled. A panel of the system by default; the tests answer for the person.
+    var pickFolder: (_ mode: String, _ lang: String, _ done: @escaping (URL?) -> Void) -> Void = Backend.folderPanel
+    /// Where a backup goes (`backup`, with the name proposed), or which one to restore (`restore`)
+    /// (TASK-38): the person picks it, nil when cancelled. A panel of the system by default.
+    var pickFile: (_ mode: String, _ name: String, _ lang: String, _ done: @escaping (URL?) -> Void) -> Void = Backend.filePanel
 
     init(store: Store, clipboard: Clipboard = Clipboard()) throws {
         self.store = store
@@ -115,15 +122,102 @@ final class Backend: HostBackend {
             if args.keys.contains("queue") { onQueue(QueueProgress(json: args["queue"])) }
             reply(.success(nil))
         case "open_source": reply(openSource(url: args["url"] as? String, bundle: args["bundle"] as? String))
+        case "export_board": exportBoard(args, reply: reply)
+        case "import_board": importBoard(reply: reply)
+        case "read_image": reply(Result { try BackupFile.image(at: args["path"] as? String ?? "", store: store) as Any? })
+        case "save_image": reply(Result { try BackupFile.storeImage(args["png"] as? String ?? "", store: store) as Any? })
+        case "save_backup": saveBackup(args, reply: reply)
+        case "open_backup": openBackup(reply: reply)
         case "report_open":
             Log.info("slow opening: \(args["ms"] ?? "?") ms")
             reply(.success(nil))
         case "authenticate": authenticate(args["reason"] as? String, reply: reply)
         case "ready": reply(.success(nil))
+        // After a backup's key (TASK-38): scrypt's 128 MB let go now, once the palette's call is over.
+        case "release_memory":
+            DispatchQueue.main.async { [weak self] in self?.host?.collectGarbage() }
+            reply(.success(nil))
         default:
             Log.error("unknown command \(command)")
             reply(.failure(BackendError("unknown command \(command)")))
         }
+    }
+
+    /// A board's folder, written where the person picks; nil when no folder was picked.
+    private func exportBoard(_ args: [String: Any], reply: @escaping (Result<Any?, Error>) -> Void) {
+        pickFolder("export", settings.lang) { [store] parent in
+            guard let parent else { reply(.success(nil)); return }
+            reply(Result {
+                try BoardFolder.write(to: parent, folder: args["folder"] as? String ?? "", files: args["files"] as? [[String: Any]] ?? [],
+                                      images: args["images"] as? [[String: Any]] ?? [], store: store).path as Any?
+            })
+        }
+    }
+
+    /// The folder of an exported board, read back: board.json and its images, stored again.
+    private func importBoard(reply: @escaping (Result<Any?, Error>) -> Void) {
+        pickFolder("import", settings.lang) { [store] dir in
+            guard let dir else { reply(.success(nil)); return }
+            reply(Result { try BoardFolder.read(from: dir, store: store) as Any? })
+        }
+    }
+
+    /// A backup, written where the person picks; nil when nothing was picked.
+    private func saveBackup(_ args: [String: Any], reply: @escaping (Result<Any?, Error>) -> Void) {
+        guard let name = args["name"] as? String, BackupFile.validName(name), let data = args["data"] as? String else {
+            reply(.failure(BackendError("save_backup: invalid backup")))
+            return
+        }
+        pickFile("backup", name, settings.lang) { url in
+            guard let url else { reply(.success(nil)); return }
+            reply(Result<Any?, Error> { try BackupFile.write(data, to: url); return url.path })
+        }
+    }
+
+    /// The backup the person picks, in base64; nil when nothing was picked.
+    private func openBackup(reply: @escaping (Result<Any?, Error>) -> Void) {
+        pickFile("restore", "", settings.lang) { url in
+            guard let url else { reply(.success(nil)); return }
+            reply(Result { try BackupFile.read(url) as Any? })
+        }
+    }
+
+    static func filePanel(_ mode: String, _ name: String, _ lang: String, _ done: @escaping (URL?) -> Void) {
+        let french = lang == "fr"
+        let type = UTType(filenameExtension: "pastille") ?? .data
+        let panel: NSSavePanel
+        if mode == "backup" {
+            panel = NSSavePanel()
+            panel.nameFieldStringValue = name
+            panel.message = french ? "Sauvegarder l’historique dans" : "Back up the history to"
+            panel.prompt = french ? "Sauvegarder" : "Back up"
+        } else {
+            let open = NSOpenPanel()
+            open.canChooseFiles = true
+            open.canChooseDirectories = false
+            open.allowsMultipleSelection = false
+            open.message = french ? "Restaurer une sauvegarde de Pastille" : "Restore a Pastille backup"
+            open.prompt = french ? "Restaurer" : "Restore"
+            panel = open
+        }
+        panel.allowedContentTypes = [type]
+        NSApp.activate(ignoringOtherApps: true)
+        panel.begin { response in done(response == .OK ? panel.url : nil) }
+    }
+
+    static func folderPanel(_ mode: String, _ lang: String, _ done: @escaping (URL?) -> Void) {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = false
+        panel.canCreateDirectories = mode == "export"
+        let french = lang == "fr"
+        panel.message = mode == "export"
+            ? (french ? "Exporter le tableau dans" : "Export the board to")
+            : (french ? "Importer le tableau d’un dossier" : "Import the board of a folder")
+        panel.prompt = mode == "export" ? (french ? "Exporter" : "Export") : (french ? "Importer" : "Import")
+        NSApp.activate(ignoringOtherApps: true)
+        panel.begin { response in done(response == .OK ? panel.url : nil) }
     }
 
     /// Touch ID or the password, for the palette's lock; macOS shows `reason` in its prompt.

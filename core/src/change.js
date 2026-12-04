@@ -2,11 +2,29 @@
 // What one gesture changed, replayed onto the state as it is now: ⌘Z replays it backwards, ⇧⌘Z
 // forwards. Only what the gesture touched moves; a copy made or a text read since stays.
 
+const sameOrder = (a, b) => a.length === b.length && a.every((id, i) => id === b[i]);
+
+/**
+ * `list` with the things the change moved put in the order the change left them, in the places
+ * those things hold in `list`: what is there besides (a copy made since) does not move. The same
+ * list when the change moved nothing.
+ */
+function replayMoves(list, from, to, fromById, toById) {
+    const order = to.filter(x => fromById.has(x.id)).map(x => x.id);
+    if (sameOrder(from.filter(x => toById.has(x.id)).map(x => x.id), order)) return list;
+    const here = new Map(list.map(x => [x.id, x]));
+    const wanted = order.filter(id => here.has(id));
+    const moving = new Set(wanted);
+    if (sameOrder(list.filter(x => moving.has(x.id)).map(x => x.id), wanted)) return list;
+    let next = 0;
+    return list.map(x => moving.has(x.id) ? here.get(wanted[next++]) : x);
+}
+
 /**
  * `current` with the change from `from` to `to` applied to a list of things with an id: what the
  * change removed goes, what it added comes back after the thing it followed (or before the one it
- * preceded), what it modified is replaced through `modify`. Anything else in `current`, added or
- * moved since, stays where it is.
+ * preceded), what it modified is replaced through `modify`, what it moved takes the order it moved
+ * to. Anything else in `current`, added or moved since, stays where it is.
  * @template {{id: string, hash?: string}} T
  * @param {T[]} current
  * @param {T[]} from
@@ -46,10 +64,11 @@ function applyToList(current, from, to, modify) {
             (anchor === null ? leading : following.get(anchor)).push(x);
         }
     }
-    if (!leading.length && ![...following.values()].some(group => group.length)) return changed ? kept : current;
+    if (!leading.length && ![...following.values()].some(group => group.length))
+        return replayMoves(changed ? kept : current, from, to, fromById, toById);
     // With nothing before it, a thing comes back before what followed it; with nothing left around it, last.
     const list = kept.flatMap(x => [...(x.id === firstAnchor ? leading : []), x, ...(following.get(x.id) ?? [])]);
-    return firstAnchor === null ? [...list, ...leading] : list;
+    return replayMoves(firstAnchor === null ? [...list, ...leading] : list, from, to, fromById, toById);
 }
 
 /** A board the change modified: its name, its search and its copies as the change left them. */

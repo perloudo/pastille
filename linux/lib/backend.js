@@ -6,9 +6,15 @@
 
 import GLib from 'gi://GLib';
 import Gio from 'gi://Gio';
+import System from 'system';
 
+import {readBoardFolder, writeBoardFolder} from './boardfolder.js';
 import {isOwn, refusal, sha256Hex, withOrigin} from './clips.js';
 import {isPaused, parse as parseSettings, togglePause, validated} from './settings.js';
+
+const PNG_MAGIC = [137, 80, 78, 71, 13, 10, 26, 10];
+const MAX_BACKUP_IMAGE = 50 * 1024 * 1024;
+const MAX_BACKUP = 2 * 1024 * 1024 * 1024;
 
 Gio._promisify(Gio.File.prototype, 'load_contents_async', 'load_contents_finish');
 
@@ -146,6 +152,12 @@ export class Backend {
             this.platform.pressPaste();
             return null;
         case 'open_source': return this.openSource(args.url, args.bundle);
+        case 'export_board': return this.exportBoard(args);
+        case 'import_board': return this.importBoard();
+        case 'read_image': return GLib.base64_encode(await this.store.readPng(args.path));
+        case 'save_image': return this.saveImage(args.png);
+        case 'save_backup': return this.saveBackup(args);
+        case 'open_backup': return this.openBackup();
         case 'report_open':
             this.log('info', `slow opening: ${Number(args.ms) || '?'} ms`);
             return null;
@@ -153,6 +165,9 @@ export class Backend {
         // so the palette never asks. Which GNOME mechanism to use is still to be chosen (TASK-47).
         case 'authenticate': throw new Error('authenticate: no lock on GNOME yet');
         case 'ready': return null;
+        // After a backup's key (TASK-38): scrypt's 128 MB collected now, in one go. Swept later, bit
+        // by bit, GJS 1.80 drops any timer firing meanwhile (the palette's, the Shell's).
+        case 'release_memory': System.gc(); return null;
         default:
             throw new Error(`unknown command ${command}`);
         }
@@ -204,6 +219,46 @@ export class Backend {
         } catch {
             return '';
         }
+    }
+
+    /** A board's folder, written where the person picks (TASK-37); null when no folder was picked. */
+    async exportBoard(args) {
+        const parent = await this.platform.pick('export');
+        return parent ? writeBoardFolder(parent, args, this.store) : null;
+    }
+
+    /** The folder of an exported board, read back: board.json and its images, stored again. */
+    async importBoard() {
+        const dir = await this.platform.pick('import');
+        return dir ? readBoardFolder(dir, this.store) : null;
+    }
+
+    /** An image of a backup restored (TASK-38), stored sealed under its hash; only a PNG of bounded size. */
+    async saveImage(b64) {
+        const png = typeof b64 === 'string' && b64.length <= MAX_BACKUP_IMAGE * 4 / 3 + 4 ? GLib.base64_decode(b64) : null;
+        if (!png || png.length < 8 || !PNG_MAGIC.every((b, i) => png[i] === b)) throw new Error('invalid image');
+        return this.store.savePng(sha256Hex(png), png);
+    }
+
+    /** A backup file written where the person picks (TASK-38); null when nothing was picked. */
+    async saveBackup({name, data}) {
+        if (typeof name !== 'string' || !/^[^/\\]{1,120}\.pastille$/.test(name) || typeof data !== 'string') throw new Error('invalid backup');
+        const path = await this.platform.pick('backup', name);
+        if (!path) return null;
+        await Gio.File.new_for_path(path).replace_contents_bytes_async(new GLib.Bytes(GLib.base64_decode(data)), null, false,
+            Gio.FileCreateFlags.PRIVATE | Gio.FileCreateFlags.REPLACE_DESTINATION, null);
+        return path;
+    }
+
+    /** The backup file the person picks, in base64; null when nothing was picked. */
+    async openBackup() {
+        const path = await this.platform.pick('restore');
+        if (!path) return null;
+        const file = Gio.File.new_for_path(path);
+        const info = file.query_info('standard::size,standard::type', Gio.FileQueryInfoFlags.NONE, null);
+        if (info.get_file_type() !== Gio.FileType.REGULAR || info.get_size() > MAX_BACKUP) throw new Error('backup file refused');
+        const [bytes] = await file.load_contents_async(null);
+        return GLib.base64_encode(bytes);
     }
 
     openSource(url, bundle) {

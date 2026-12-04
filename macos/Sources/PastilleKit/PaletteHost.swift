@@ -6,6 +6,7 @@
 import CryptoKit
 import Foundation
 import JavaScriptCore
+import Security
 
 public enum HostError: Error, CustomStringConvertible {
     case script(String)
@@ -76,6 +77,11 @@ public final class PaletteHost {
         let log: @convention(block) (String) -> Void = { Log.info($0) }
         let uuid: @convention(block) () -> String = { UUID().uuidString.lowercased() }
         let sha256: @convention(block) ([UInt8]) -> String = { Hex.encode(Data(SHA256.hash(data: Data($0)))) }
+        let random: @convention(block) (Int) -> [UInt8] = { count in
+            var bytes = [UInt8](repeating: 0, count: max(0, min(count, 65_536)))
+            precondition(SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes) == errSecSuccess, "no random bytes")
+            return bytes
+        }
         let redraw: @convention(block) () -> Void = { [weak self] in self?.backend?.redraw() }
         let timer: @convention(block) (JSValue, Double, Bool) -> Int = { [weak self] fn, ms, repeats in
             self?.schedule(fn, ms: ms, repeats: repeats) ?? 0
@@ -86,7 +92,7 @@ public final class PaletteHost {
         let invoke: @convention(block) (String, String, JSValue, JSValue) -> Void = { [weak self] command, json, resolve, reject in
             self?.invoke(command, json: json, resolve: resolve, reject: reject)
         }
-        for (name, block) in [("log", log), ("uuid", uuid), ("sha256", sha256), ("redraw", redraw), ("timer", timer),
+        for (name, block) in [("log", log), ("uuid", uuid), ("sha256", sha256), ("random", random), ("redraw", redraw), ("timer", timer),
                               ("clearTimer", clearTimer), ("invoke", invoke)] as [(String, Any)] {
             native.setObject(block, forKeyedSubscript: name as NSString)
         }

@@ -9,7 +9,7 @@
     "app"
   ],
   "scripts": {
-    "test": "node --test core/test/*.test.js app/test/*.test.ts engine/test/*.test.js macos/test/*.test.js benchmarks/test/*.test.js",
+    "test": "node --test core/test/*.test.js 'app/test/!(performance).test.ts' engine/test/*.test.js macos/test/*.test.js benchmarks/test/*.test.js && node --test app/test/performance.test.ts",
     "coverage": "node --test --experimental-test-coverage core/test/*.test.js app/test/*.test.ts engine/test/*.test.js macos/test/*.test.js benchmarks/test/*.test.js",
     "lint": "biome lint",
     "deadcode": "knip",
@@ -26,6 +26,7 @@
   "devDependencies": {
     "@biomejs/biome": "2.6.8",
     "@noble/ciphers": "2.4.0",
+    "@noble/hashes": "2.4.0",
     "@playwright/test": "^1.58.0",
     "knip": "6.45.1"
   }

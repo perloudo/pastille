@@ -403,7 +403,7 @@ final class Palette: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSTextView
     private func sameKind(_ a: Overlay?, _ b: Overlay?) -> Bool {
         switch (a, b) {
         case (.list(let k1, _, _, _, _, _), .list(let k2, _, _, _, _, _)): return k1 == k2
-        case (.preview, .preview), (.edit, .edit), (.access, .access), (.warn, .warn), (.settings, .settings): return true
+        case (.preview, .preview), (.edit, .edit), (.secret, .secret), (.access, .access), (.warn, .warn), (.settings, .settings): return true
         default: return false
         }
     }

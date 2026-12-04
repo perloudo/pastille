@@ -5,6 +5,8 @@
 import GLib from 'gi://GLib';
 import Gio from 'gi://Gio';
 
+import {compactPng} from './png.js';
+
 /** Pastille's own identifier: what it copies itself is not recorded again. */
 export const OWN_BUNDLE = 'io.github.perloudo.pastille';
 
@@ -78,6 +80,51 @@ export function filesClip(files) {
     if (!files.length) return null;
     const names = files.map(f => GLib.path_get_basename(f));
     return {kind: 'file', text: names.join(', '), hash: sha256Text(files.join('\n')), files: [...files]};
+}
+
+/**
+ * What a copy is, read from the formats the clipboard offers: files, else text (with its HTML), else
+ * an image, kept without an alpha channel that says nothing (png.js).
+ * @param {string[]} types  the formats offered
+ * @param {(mimetype: string) => Promise<Uint8Array>} transfer  reads one of them
+ * @param {(png: Uint8Array) => Promise<string>} saveImage  keeps an image, says where
+ */
+export async function readClip(types, transfer, saveImage) {
+    const fileType = firstOf(types, FILE_TYPES);
+    if (fileType) {
+        const clip = filesClip(pathsFromUris(decodeText(await transfer(fileType))));
+        if (clip) return clip;
+    }
+    const textType = firstOf(types, TEXT_TYPES);
+    if (textType) {
+        const clip = textClip(decodeText(await transfer(textType)));
+        if (clip) {
+            if (types.includes(HTML_TYPE)) {
+                const html = decodeText(await transfer(HTML_TYPE).catch(() => new Uint8Array()));
+                if (html.trim()) clip.html = html;
+            }
+            return clip;
+        }
+    }
+    if (types.includes(IMAGE_TYPE)) {
+        const copied = await transfer(IMAGE_TYPE);
+        if (!copied.length) return null;
+        const png = await compactPng(copied);
+        const imagePath = await saveImage(png);
+        return {kind: 'image', text: '', hash: sha256Hex(png), imagePath};
+    }
+    return null;
+}
+
+/**
+ * The one format written for what the palette pastes. The shell offers one format per content
+ * from JavaScript (Meta.SelectionSourceMemory: GJS cannot write a selection source of its own),
+ * so text goes without its HTML form, and files as a URI list, which Files and GTK apps read.
+ */
+export function formatFor(content, png) {
+    if (png) return [IMAGE_TYPE, png];
+    if (content.files?.length) return ['text/uri-list', enc.encode(uriList(content.files))];
+    return ['text/plain;charset=utf-8', enc.encode(content.text ?? '')];
 }
 
 /** The copy as the palette takes it: what it is, where it came from, when. */

@@ -6,9 +6,14 @@ export interface Item {
     kind: Kind;
     text: string;
     hash: string;
+    /** Its place in time: when it was copied, or last moved to the top (a paste, « Bring to the top »). */
     createdAt: number;
+    /** When it was copied, once a paste has moved it to the top since (absent: `createdAt`). */
+    copiedAt?: number;
     imagePath?: string;
     ocrText?: string;
+    /** A name given by hand: the row shows it instead of the automatic title. */
+    name?: string;
     /** A title an earlier version had the on-device model write: kept in old histories, never shown. */
     title?: string;
     uris?: string[];
@@ -26,6 +31,8 @@ export interface Item {
     usedAt?: number;
     /** Where the copy was made: the window title, and the page for a browser. */
     source?: Source;
+    /** Pinned on top of the history until then (epoch ms); past it, the copy is back in its place. */
+    pinnedUntil?: number;
     /** The earlier copies of the same content, the most recent first: where and when each was made. */
     origins?: Origin[];
 }

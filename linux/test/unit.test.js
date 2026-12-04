@@ -22,6 +22,7 @@ const {Backend, pasteContent, queueProgress} = await load('lib/backend.js');
 const {cleanLines} = await load('lib/ocr.js');
 const {compactPng} = await load('lib/png.js');
 const {parseLink} = await load('lib/dbus.js');
+const {pick} = await load('lib/picker.js');
 const {RowGeometry, ROW_HEIGHT, SECTION_HEIGHT} = await load('ui/rowgeometry.js');
 const P = await load('ui/preview.js');
 
@@ -82,6 +83,12 @@ test('settings: out-of-range values take their default, duplicates go', () => {
     eq(s.excludedApps, [{name: 'Code', bundle: 'code'}]);
     eq(S.parse('{not json', ['en']).openShortcut, 'Ctrl+P');
     eq(S.parse('', ['en']).lang, 'en');
+});
+
+test('settings: ranking the history by use is kept, off by default and when unreadable (TASK-36)', () => {
+    eq(S.parse('', ['en']).rankByUse, false);
+    eq(S.validated({rankByUse: 'yes'}, ['en']).rankByUse, false);
+    eq(S.validated({rankByUse: true}, ['en']).rankByUse, true);
 });
 
 test('settings: GNOME keeps no lock, so the palette never asks for what it cannot check (TASK-47)', () => {
@@ -562,6 +569,89 @@ test('backend: the target is the app in front; sources open only web pages and k
     }
 });
 
+test('backend: a board exports to a folder picked, and its folder imports back, images sealed again (TASK-37)', async () => {
+    const dir = tmp('boardfolder');
+    try {
+        let picked = `${dir}/out`;
+        GLib.mkdir_with_parents(picked, 0o700);
+        const {backend, store} = fakeBackend(`${dir}/store`, {pick: async () => picked});
+        const png = noisePng(255);
+        const hash = '0123456789abcdef0123';
+        const path = await store.savePng(hash, png);
+        const files = [{name: 'board.md', text: '# Work\n'}, {name: 'board.json', text: '{"format":"pastille-board"}'}];
+        const images = [{name: `images/${hash}.png`, path}];
+        const where = await backend.invoke('export_board', {folder: 'Work 2026-12-04', files, images});
+        eq(where, `${picked}/Work 2026-12-04`);
+        const read = name => GLib.file_get_contents(`${where}/${name}`)[1];
+        eq(new TextDecoder().decode(read('board.md')), '# Work\n');
+        eq(Array.from(read(`images/${hash}.png`)), Array.from(png), 'the image is written in clear, as it was copied');
+        eq(await backend.invoke('export_board', {folder: 'Work 2026-12-04', files, images}), `${picked}/Work 2026-12-04 2`,
+            'a second export never overwrites the first');
+        await throwsAsync(() => backend.invoke('export_board', {folder: '../escape', files, images}), 'invalid');
+        await throwsAsync(() => backend.invoke('export_board', {folder: 'x', files: [{name: '../a', text: ''}], images: []}), 'invalid');
+        await throwsAsync(() => backend.invoke('export_board', {folder: 'y', files: [], images: [{name: 'images/a.png', path: '/etc/passwd'}]}), 'refused');
+
+        picked = where;
+        const back = await backend.invoke('import_board');
+        eq(back.json, '{"format":"pastille-board"}');
+        const stored = back.images[`images/${hash}.png`];
+        eq(store.ownsImage(stored), true);
+        eq(Array.from(await store.readPng(stored)), Array.from(png));
+        picked = null;
+        eq(await backend.invoke('import_board'), null, 'no folder picked, nothing imported');
+        eq(await backend.invoke('export_board', {folder: 'z', files, images}), null);
+    } finally {
+        rmrf(dir);
+    }
+});
+
+test('backend: a backup is written where the person picks and read back; images travel in base64, from the store only (TASK-38)', async () => {
+    const dir = tmp('backup');
+    try {
+        let picked = `${dir}/Pastille 2026-12-04.pastille`;
+        const asked = [];
+        const {backend, store} = fakeBackend(`${dir}/store`, {pick: async (purpose, name) => { asked.push([purpose, name]); return picked; }});
+        const png = noisePng(255);
+        const path = await store.savePng('0123456789abcdef0123', png);
+        const b64 = await backend.invoke('read_image', {path});
+        eq(Array.from(GLib.base64_decode(b64)), Array.from(png));
+        await throwsAsync(() => backend.invoke('read_image', {path: '/etc/passwd'}), 'refused');
+        const again = await backend.invoke('save_image', {png: b64});
+        eq(store.ownsImage(again), true);
+        eq(Array.from(await store.readPng(again)), Array.from(png));
+        await throwsAsync(() => backend.invoke('save_image', {png: GLib.base64_encode(new TextEncoder().encode('not a png'))}), 'invalid');
+
+        const data = GLib.base64_encode(Uint8Array.from([1, 2, 3, 250]));
+        eq(await backend.invoke('save_backup', {name: 'Pastille 2026-12-04.pastille', data}), picked);
+        eq(asked[0], ['backup', 'Pastille 2026-12-04.pastille']);
+        eq(Array.from(GLib.file_get_contents(picked)[1]), [1, 2, 3, 250]);
+        eq(await backend.invoke('open_backup'), data);
+        eq(asked[1][0], 'restore');
+        await throwsAsync(() => backend.invoke('save_backup', {name: '../x', data}), 'invalid');
+        picked = null;
+        eq(await backend.invoke('save_backup', {name: 'P.pastille', data}), null);
+        eq(await backend.invoke('open_backup'), null);
+        eq(await backend.invoke('release_memory'), null);
+    } finally {
+        rmrf(dir);
+    }
+});
+
+test('picker: the folder a picker process prints, null when it prints none or fails', async () => {
+    const dir = tmp('picker');
+    try {
+        const script = `${dir}/fake.js`;
+        GLib.file_set_contents(script, 'if (ARGV[0] === "folder" && ARGV[1] === "Export the board to" && ARGV[2] === "Export") print("/home/me/Exports");' +
+            'if (ARGV[0] === "save" && ARGV[1] === "Sauvegarder l’historique" && ARGV[3] === "P.pastille") print("/home/me/P.pastille");');
+        eq(await pick('export', 'en', ['gjs', '-m', script]), '/home/me/Exports');
+        eq(await pick('backup', 'fr', ['gjs', '-m', script], 'P.pastille'), '/home/me/P.pastille');
+        eq(await pick('import', 'fr', ['gjs', '-m', script]), null);
+        eq(await pick('export', 'en', ['false']), null);
+    } finally {
+        rmrf(dir);
+    }
+});
+
 test('links: pastille://open shows the palette, pastille://search?q=… a search', () => {
     eq(parseLink('pastille://open'), {search: null});
     eq(parseLink('pastille://search?q=caf%C3%A9+cr%C3%A8me&x=1'), {search: 'café crème'});
@@ -622,6 +712,44 @@ test('images: an image with any transparency, or already without alpha, is kept 
     eq(await compactPng(rgb) === rgb, true, 'already RGB');
 });
 
+/**
+ * Each format kept, offered on the clipboard, read as GNOME Shell reads it, prepared for a paste by
+ * the palette's own code (core/src/tidy.js) and written back: the bytes are those that went in. The
+ * HTML is kept in the history but not written back (README: a paste is plain text on Linux).
+ */
+test('round trip: text, files and images come back out byte for byte (TASK-32)', async () => {
+    const {prepareForPaste} = await import(Gio.File.new_for_path(`${repo}/core/src/tidy.js`).get_uri());
+    const enc = new TextEncoder();
+    const translucent = noisePng(128);
+    const opaque = noisePng(255);
+    const offers = [
+        {'text/plain;charset=utf-8': enc.encode('Café crème — 3 €\nligne 2'), 'text/html': enc.encode('<p>Café <b>crème</b></p>')},
+        {'text/uri-list': enc.encode('file:///tmp/a.txt\r\nfile:///tmp/pastille%20b%C3%A9.pdf\r\n')},
+        {'image/png': translucent},
+        {'image/png': opaque},
+    ];
+    const images = new Map();
+    for (const offer of offers) {
+        const saveImage = async png => {
+            const path = `/images/${images.size}.png`;
+            images.set(path, png);
+            return path;
+        };
+        const clip = await C.readClip(Object.keys(offer), async type => offer[type], saveImage);
+        const content = pasteContent(prepareForPaste(clip));
+        const [type, bytes] = C.formatFor(content, content.imagePath ? images.get(content.imagePath) : null);
+        const [offered, sent] = Object.entries(offer)[0];
+        if (offer['text/html']) eq(clip.html, '<p>Café <b>crème</b></p>', 'html kept in the history');
+        if (sent === opaque) {
+            eq(type, 'image/png');
+            eq(pngPixels(bytes), pngPixels(opaque), 'every pixel of an opaque image');
+        } else {
+            eq(type, offered, 'format');
+            eq([...bytes], [...sent], `bytes of ${offered}`);
+        }
+    }
+});
+
 test('ocr: one line per line, without blank lines or the form feed', () => {
     eq(cleanLines('  Hello \n\n world\n\f'), 'Hello\nworld');
 });
@@ -653,6 +781,13 @@ test('preview: code is written in Pango markup, each coloured piece in its colou
     const markup = P.codeMarkup('if (a < b) return "x";', [{from: 0, to: 2, token: 'keyword'}, {from: 11, to: 17, token: 'keyword'},
         {from: 18, to: 21, token: 'string'}]);
     ok(/^<span foreground="#[0-9a-f]{6}">if<\/span> \(a &lt; b\) <span[^>]*>return<\/span> <span[^>]*>&quot;x&quot;<\/span>;$/.test(markup), markup);
+});
+
+test('preview: the places a search found are in bold, in code and in text, the rest escaped (TASK-59.5)', () => {
+    eq(P.codeMarkup('return <invoice>;', [{from: 0, to: 6, token: 'keyword'}], [{from: 3, to: 6}, {from: 8, to: 15}]),
+        '<span foreground="#c061cb">ret</span><b><span foreground="#c061cb">urn</span></b> &lt;<b>invoice</b>&gt;;');
+    eq(P.foundMarkup('Réunion & co', [{from: 0, to: 7}]), '<b>Réunion</b> &amp; co');
+    eq(P.foundMarkup('a < b', []), 'a &lt; b');
 });
 
 test('preview: a file is named with its folder and its size; a folder or a file gone, without a size', () => {

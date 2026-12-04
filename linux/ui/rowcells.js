@@ -8,6 +8,7 @@ import Clutter from 'gi://Clutter';
 import Pango from 'gi://Pango';
 import St from 'gi://St';
 
+import {foundMarkup} from './preview.js';
 import {ROW_HEIGHT, SECTION_HEIGHT} from './rowgeometry.js';
 
 const GLYPHS = {link: 'insert-link-symbolic', code: 'utilities-terminal-symbolic', image: 'image-x-generic-symbolic',
@@ -71,7 +72,12 @@ export class ItemCell {
         this.row = row;
         put(this.actor, 'style_class', `pastille-row${row.focused ? ' focused' : ''}${row.marked ? ' marked' : ''}`);
         put(this._title, 'style_class', row.mono ? 'pastille-title mono' : 'pastille-title');
-        put(this._title, 'text', row.title);
+        // Always as markup: the places a search found are in bold (TASK-59.5), the rest escaped.
+        const title = foundMarkup(row.title, row.found ?? []);
+        if (this._titleMarkup !== title) {
+            this._titleMarkup = title;
+            this._title.clutter_text.set_markup(title);
+        }
         put(this._detail, 'visible', Boolean(row.detail));
         if (row.detail) put(this._detail, 'text', row.detail);
         put(this._number, 'visible', Boolean(row.number));

@@ -69,6 +69,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
             check(w("settings.cleanLinks"), s.cleanLinks) { on in self.apply { $0.cleanLinks = on } },
             check(w("settings.rejoinPdf"), s.rejoinPdf) { on in self.apply { $0.rejoinPdf = on } },
             check(w("settings.tidyAi"), s.tidyAi) { on in self.apply { $0.tidyAi = on } },
+            check(w("settings.rankByUse"), s.rankByUse) { on in self.apply { $0.rankByUse = on } },
             check(w("settings.hideSecrets"), s.hideSecrets) { on in self.apply { $0.hideSecrets = on } },
             check(w("settings.openAtLogin"), s.openAtLogin) { on in self.apply { $0.openAtLogin = on } },
         ] + updateCheck(w("settings.autoUpdate"))

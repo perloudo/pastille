@@ -2,7 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 
 import {words} from '../src/i18n.ts';
-import {previewOf} from '../src/preview.ts';
+import {previewOf, previewTitle} from '../src/preview.ts';
 import type {Item} from '../src/types';
 
 const w = words('en');
@@ -41,4 +41,23 @@ test('preview: files are named, with the folder they are in', () => {
         {path: '/Users/me/Documents/report.pdf', name: 'report.pdf', folder: '/Users/me/Documents'},
         {path: '/tmp/notes.txt', name: 'notes.txt', folder: '/tmp'},
     ]});
+});
+
+test('preview: its title says when the copy was made and when it was last pasted', () => {
+    const now = new Date(2026, 11, 2, 15, 0).getTime();
+    const copied = new Date(2026, 10, 28, 9, 12).getTime();
+    const pasted = new Date(2026, 11, 2, 14, 30).getTime();
+    assert.equal(previewTitle(copy({createdAt: copied}), w, 'en', now), 'Copied Nov 28, 09:12 · never pasted');
+    assert.equal(previewTitle(copy({copiedAt: copied, createdAt: pasted, usedAt: pasted, uses: 3}), w, 'en', now),
+        'Copied Nov 28, 09:12 · pasted 3 times, last today at 14:30');
+    assert.equal(previewTitle(copy({createdAt: pasted, usedAt: pasted, uses: 1}), w, 'en', now),
+        'Copied today at 14:30 · pasted today at 14:30');
+});
+
+test('preview: with a search typed, the places it found are marked, typos and accents forgiven (TASK-59.5)', () => {
+    assert.deepEqual(previewOf(copy({text: 'Réunion budget à Lyon'}), w, 'reunion lyon'),
+        {type: 'text', text: 'Réunion budget à Lyon', found: [{from: 0, to: 7}, {from: 17, to: 21}]});
+    const code = previewOf(copy({kind: 'code', text: 'return invoice;'}), w, 'invoise type:code');
+    assert.deepEqual(code.type === 'code' ? code.found : null, [{from: 7, to: 14}]);
+    assert.equal('found' in previewOf(copy({text: 'nothing here'}), w, 'lyon'), false);
 });

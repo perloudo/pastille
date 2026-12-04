@@ -7,7 +7,6 @@
 import {findItems} from './query.js';
 import {looksOneTime} from './secrets.js';
 
-const KINDS = ['text', 'link', 'code', 'image', 'file'];
 export const DEFAULT_BOARD_ID = 'favoris';
 /** The copies the history keeps (favourites aside): the oldest is forgotten beyond. */
 export const HISTORY_SIZE = 1000;
@@ -20,6 +19,14 @@ export function emptyState() {
 /** The earlier copies of one content a copy remembers, the most recent first; its count goes on. */
 export const ORIGINS_KEPT = 10;
 
+/**
+ * When a copy was made. A paste or « Bring to the top » moves it up with a new `createdAt`; the time
+ * it was copied stays in `copiedAt`. Copies saved before that was kept have only `createdAt`.
+ */
+export function copiedAt(item) {
+    return item.copiedAt ?? item.createdAt;
+}
+
 /** The fields of `fields` that hold a value. */
 const present = fields => Object.fromEntries(Object.entries(fields).filter(([, value]) => value !== undefined));
 
@@ -30,9 +37,9 @@ const present = fields => Object.fromEntries(Object.entries(fields).filter(([, v
  * brings its own.
  */
 function copiedAgain(existing, item) {
-    const {html, rtf, app, source, ...rest} = existing;
+    const {html, rtf, app, source, copiedAt: _copiedAt, ...rest} = existing;
     const rich = item.html !== undefined || item.rtf !== undefined;
-    const origin = present({copiedAt: existing.createdAt, app, source});
+    const origin = present({copiedAt: copiedAt(existing), app, source});
     return {
         ...rest,
         ...present(rich ? {html: item.html, rtf: item.rtf} : {html, rtf}),
@@ -72,8 +79,31 @@ export function recordPaste(state, id, now, {forgetOneTime = true} = {}) {
     const rest = state.items.filter(i => i.id !== id);
     if (forgetOneTime && looksOneTime(pasted.text) && !pasted.starred)
         return {...state, items: rest};
-    const used = {...pasted, createdAt: now, usedAt: now, uses: (pasted.uses ?? 0) + 1};
+    const used = {...pasted, copiedAt: copiedAt(pasted), createdAt: now, usedAt: now, uses: (pasted.uses ?? 0) + 1};
     return {...state, items: [used, ...rest]};
+}
+
+/**
+ * Brings copies back to the top of the history, in their order, as if just made: their content,
+ * their boards and the date they were copied stay; no use is counted.
+ */
+export function bringToTop(state, ids, now) {
+    const lift = new Set(ids);
+    const lifted = state.items.filter(i => lift.has(i.id)).map(i => ({...i, copiedAt: copiedAt(i), createdAt: now}));
+    return lifted.length ? {...state, items: [...lifted, ...state.items.filter(i => !lift.has(i.id))]} : state;
+}
+
+/**
+ * Pins copies on top of the history until `until` (epoch ms), after which they are back in their
+ * place by themselves; `null` unpins them at once.
+ */
+export function pinFor(state, ids, until) {
+    const pin = new Set(ids);
+    return {...state, items: state.items.map(i => {
+        if (!pin.has(i.id)) return i;
+        const {pinnedUntil: _until, ...rest} = i;
+        return until === null ? rest : {...rest, pinnedUntil: until};
+    })};
 }
 
 /** Forgets every copy that came from one app; kept copies stay. */
@@ -107,6 +137,24 @@ export function editItem(state, id, text, hash) {
     return {...state, items};
 }
 
+/**
+ * Names a copy by hand, in the history or on a board: the row shows that name instead of its
+ * automatic title. An empty name gives the automatic title back.
+ */
+export function renameItem(state, id, name) {
+    const trimmed = name.trim();
+    const rename = i => {
+        if (i.id !== id) return i;
+        const {name: _name, ...rest} = i;
+        return trimmed ? {...rest, name: trimmed} : rest;
+    };
+    return {
+        ...state,
+        items: state.items.map(rename),
+        boards: state.boards.map(b => b.items.some(i => i.id === id) ? {...b, items: b.items.map(rename)} : b),
+    };
+}
+
 export function clearHistory(state) {
     return {...state, items: state.items.filter(i => i.starred)};
 }
@@ -127,6 +175,36 @@ export function addSavedSearch(state, id, name, query) {
 /** What a board shows: its pinned copies, or what its search finds in the history now. */
 export function boardItems(state, board, now = Date.now()) {
     return typeof board.query === 'string' ? findItems(state.items, board.query, now) : board.items;
+}
+
+/** A board's new name; an empty one changes nothing. */
+export function renameBoard(state, id, name) {
+    const trimmed = name.trim();
+    if (!trimmed) return state;
+    return {...state, boards: state.boards.map(b => b.id === id ? {...b, name: trimmed} : b)};
+}
+
+/** `list` with the thing at `at` swapped with its neighbour `step` away; the same list at either end. */
+function swapped(list, at, step) {
+    const to = at + step;
+    if (at < 0 || to < 0 || to >= list.length) return list;
+    const next = [...list];
+    [next[at], next[to]] = [next[to], next[at]];
+    return next;
+}
+
+/** Moves a board one place left (-1) or right (1). */
+export function moveBoard(state, id, step) {
+    const boards = swapped(state.boards, state.boards.findIndex(b => b.id === id), step);
+    return boards === state.boards ? state : {...state, boards};
+}
+
+/** Moves a copy one place up (-1) or down (1) on its board. */
+export function moveInBoard(state, boardId, itemId, step) {
+    const board = state.boards.find(b => b.id === boardId);
+    if (!board) return state;
+    const items = swapped(board.items, board.items.findIndex(i => i.id === itemId), step);
+    return items === board.items ? state : {...state, boards: state.boards.map(b => b === board ? {...b, items} : b)};
 }
 
 export function removeBoard(state, id) {
@@ -182,39 +260,10 @@ export function unpinItems(state, boardId, itemIds) {
     };
 }
 
-/** The format of an exported board. */
-const BOARD_FORMAT = 'pastille-board';
-
 /** Ensemble des chemins d'images encore utilisés (pour le ménage disque). */
 export function referencedImages(state) {
     const all = [...state.items, ...state.boards.flatMap(b => b.items)];
     return new Set(all.map(i => i.imagePath).filter(Boolean));
-}
-
-export function exportBoard(board) {
-    const items = board.items.map(({id: _id, imagePath: _p, ...rest}) => rest);
-    return {format: BOARD_FORMAT, version: 1, name: board.name, items};
-}
-
-function validateItem(raw) {
-    if (!raw || typeof raw !== 'object' || !KINDS.includes(raw.kind) ||
-        typeof (raw.text ?? '') !== 'string' || typeof raw.hash !== 'string')
-        throw new Error('Tableau invalide : élément mal formé');
-    return raw;
-}
-
-/**
- * @param {object} state
- * @param {unknown} data contenu JSON importé (non fiable)
- * @param {() => string} newId générateur d'identifiants
- */
-export function importBoard(state, data, newId) {
-    if (!data || data.format !== BOARD_FORMAT || data.version !== 1)
-        throw new Error('Format de tableau inconnu');
-    if (typeof data.name !== 'string' || !Array.isArray(data.items))
-        throw new Error('Tableau invalide : nom ou éléments manquants');
-    const items = data.items.map(validateItem).map(i => ({...i, id: newId()}));
-    return {...state, boards: [...state.boards, {id: newId(), name: data.name, items}]};
 }
 
 /** Relit un état sauvegardé ; un fichier abîmé donne un état vide. */

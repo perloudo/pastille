@@ -4,12 +4,13 @@
 
 import {describeFilters} from '@pastille/core/query';
 
+import {MIN_PASSWORD} from './backupflow.ts';
 import {actionRows, boardRows, helpRows} from './choices';
 import {MOD, type Palette} from './controller';
 import {ALT} from './platform';
 import {itemsOf, worthFavouriting} from './entries';
 import {TIPS, plural, type Words} from './i18n';
-import {previewOf, type Preview} from './preview';
+import {previewOf, previewTitle, type Preview} from './preview';
 import {rows, type RowWindow, type ViewRow} from './rowlist';
 import type {Tab} from './types';
 import {TUTORIALS, tutorialCard} from './tutorials';
@@ -24,6 +25,8 @@ type ViewOverlay =
         choices: Array<{label: string, keys: string}>}
     | {kind: 'preview', title: string, keys: string, preview: Preview}
     | {kind: 'edit', title: string, hint: string, text: string}
+    /** A password, drawn masked; what is typed never comes back in the view, only whether the field is empty. */
+    | {kind: 'secret', title: string, hint: string, empty: boolean}
     | {kind: 'access', title: string, text: string, open: string, copy: string, waiting: string}
     | {kind: 'warn', title: string, text: string, cancel: string, proceed: string, note: string}
     | {kind: 'settings'};
@@ -125,9 +128,18 @@ function overlay(p: Palette): ViewOverlay | null {
         return {kind: 'preview', title: card.title, keys: card.keys, preview: {type: 'text', text: card.text}};
     }
     case 'preview':
-        return v.subject ? {kind: 'preview', title: w('preview.title'), keys: `${MOD}Y`, preview: previewOf(v.subject, w)} : null;
+        return v.subject ? {kind: 'preview', title: previewTitle(v.subject, w, p.settings.lang), keys: `${MOD}Y`,
+            preview: previewOf(v.subject, w, v.query)} : null;
     case 'edit':
         return {kind: 'edit', title: w('edit.title'), hint: w('edit.hint', {mod: MOD}), text: v.overlayQuery};
+    // The native palettes draw it as the editor: a field, a title and a hint.
+    case 'secret': {
+        const step = v.secret ?? 'backup';
+        return {kind: 'secret', title: w(`secret.${step}.title`), hint: w(`secret.${step}.hint`, {min: String(MIN_PASSWORD)}),
+            empty: v.overlayQuery === ''};
+    }
+    case 'rename':
+        return {kind: 'edit', title: w('rename.title'), hint: w('rename.hint'), text: v.overlayQuery};
     case 'access':
         return {kind: 'access', title: w('access.title'), text: w('access.text'), open: w('access.open'),
             copy: w('access.copy'), waiting: w('access.waiting')};

@@ -11,7 +11,7 @@ import {lines} from './lines.js';
 
 const LANG_NAMES = {en: 'English', fr: 'Français'};
 const KEEP_DAYS = [0, 1, 7, 30, 90];
-const TOGGLES = ['cleanLinks', 'rejoinPdf', 'tidyAi', 'hideSecrets'];
+const TOGGLES = ['cleanLinks', 'rejoinPdf', 'tidyAi', 'rankByUse', 'hideSecrets'];
 
 const wrapped = (text, style_class) => {
     const l = new St.Label({text, style_class, x_expand: true});

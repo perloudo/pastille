@@ -6,12 +6,13 @@ import {NO_MARKS, extend, keepShown, selectAll, targets, toggle} from '../src/se
 import {TIPS, isLang, plural, words} from '../src/i18n.ts';
 import {DEFAULT_SETTINGS, allowApp, excludeApp, isPaused, median, normalizeSettings, pauseEnd} from '../src/settings.ts';
 import {SUGGEST_AFTER, flatten, historySections, itemsOf, worthFavouriting} from '../src/entries.ts';
+import {RECENT_SEARCHES, remember} from '../src/recent.ts';
 import {imageTitle} from '../src/titles.ts';
 import {IS_MAC} from '../src/platform.ts';
 
 const ctx = (over: Partial<Context> = {}): Context => ({
     typingElsewhere: false, queryEmpty: true, queryTextSelected: false, queryAllSelected: false,
-    hasMarks: false, overlay: null, overlayQueryEmpty: true, canUndo: false, canRedo: false, onBoards: false, ...over,
+    hasMarks: false, overlay: null, overlayQueryEmpty: true, canUndo: false, canRedo: false, onBoards: false, canRecall: false, canShiftPeriod: false, ...over,
 });
 const press = (key: string, over: Partial<Press> = {}): Press => ({key, meta: false, ctrl: false, alt: false, shift: false, ...over});
 const cmd = (key: string, over: Partial<Press> = {}) => press(key, {meta: true, ...over});
@@ -256,4 +257,39 @@ test('keys: a Space typed in a search, a filter, the editor or with a modifier s
     assert.equal(command(press(' ', {ctrl: true}), ctx()), null, 'the input source switch');
     assert.equal(command(press(' ', {alt: true}), ctx()), null);
     assert.equal(command(cmd(' '), ctx()), null);
+});
+
+test('keys: on Boards, ⌥↑ ⌥↓ move the focused copy, ⌥← ⌥→ move the board; elsewhere ⌥ and an arrow just move', () => {
+    const boards = ctx({onBoards: true});
+    assert.deepEqual(command(press('ArrowUp', {alt: true}), boards), {kind: 'moveCopy', step: -1});
+    assert.deepEqual(command(press('ArrowDown', {alt: true}), boards), {kind: 'moveCopy', step: 1});
+    assert.deepEqual(command(press('ArrowLeft', {alt: true}), boards), {kind: 'moveBoard', step: -1});
+    assert.deepEqual(command(press('ArrowRight', {alt: true}), boards), {kind: 'moveBoard', step: 1});
+    assert.equal(command(press('ArrowLeft', {alt: true}), ctx({onBoards: true, queryEmpty: false})), null, 'the caret moves by word');
+    assert.deepEqual(command(press('ArrowDown', {alt: true}), ctx()), {kind: 'move', step: 1});
+    assert.deepEqual(command(press('ArrowRight'), boards), {kind: 'board', step: 1});
+});
+
+test('keys: ↑ on the first row recalls a recent search, when the field is empty or holds the search recalled', () => {
+    assert.deepEqual(command(press('ArrowUp'), ctx({canRecall: true})), {kind: 'recall'});
+    assert.deepEqual(command(press('ArrowUp'), ctx()), {kind: 'move', step: -1});
+    assert.deepEqual(command(press('ArrowDown'), ctx({canRecall: true})), {kind: 'move', step: 1});
+    assert.deepEqual(command(press('ArrowUp', {shift: true}), ctx({canRecall: true})), {kind: 'extend', step: -1});
+});
+
+test('keys: with a day, a week or a month in the search, ⌥← ⌥→ step to the one before or after', () => {
+    const dated = ctx({queryEmpty: false, canShiftPeriod: true});
+    assert.deepEqual(command(press('ArrowLeft', {alt: true}), dated), {kind: 'shiftPeriod', step: -1});
+    assert.deepEqual(command(press('ArrowRight', {alt: true}), dated), {kind: 'shiftPeriod', step: 1});
+    assert.equal(command(press('ArrowLeft', {alt: true}), ctx({queryEmpty: false})), null, 'without one, the caret moves by word');
+    assert.equal(command(press('ArrowLeft'), dated), null, 'a plain ← moves the caret');
+});
+
+test('recent searches: the latest first, once each, and only so many', () => {
+    let recent: string[] = [];
+    for (const q of ['invoice', 'lyon', 'invoice ', 'a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i']) recent = remember(recent, q);
+    assert.deepEqual(recent.slice(0, 3), ['i', 'h', 'g']);
+    assert.equal(recent.length, RECENT_SEARCHES);
+    assert.deepEqual(remember(['lyon', 'invoice'], ' invoice'), ['invoice', 'lyon']);
+    assert.deepEqual(remember(['lyon'], '  '), ['lyon']);
 });

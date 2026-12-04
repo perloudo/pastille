@@ -30,7 +30,7 @@ where you were. Free, open source, and your copies stay on your computer.
   other action with its key written next to it, and the mouse is optional.
 - **It finds things the way you remember them.** `app:mail yesterday` works, accents and typos are
   forgiven, and a word also finds the text inside screenshots, the app, the page title or the link a
-  copy came from.
+  copy came from. The words found are in bold in the rows and the preview, typos included.
 - **It pastes clean.** Tracking parameters come off links, PDF text comes back as paragraphs, and
   answers copied from ChatGPT or Claude lose their "Sure! Here it is:".
 - **It keeps secrets out of sight.** Copies from 1Password, API keys, IBANs, card numbers and
@@ -59,13 +59,16 @@ pastille under the field, and a click takes it away.
 | `app:safari` | what came from Safari |
 | `type:link`, `type:image`, `type:code`, `type:file`, `type:colour` (or `lien`, `fichier`, `couleur`…) | one kind of copy |
 | `today`, `yesterday`, `monday`… (or `aujourd'hui`, `hier`, `lundi`…) | what you copied that day |
+| `date:2026-11-28`, `week`, `week:2026-11-23`, `month`, `month:2026-11` (or `semaine`, `mois`) | what you copied that day, week (from Monday) or month; <kbd>⌥←</kbd> <kbd>⌥→</kbd> step to the one before or after |
+| `pasted` (or `collé`) | what you pasted, the latest pasted first, even if you copied more since |
 | `"hier soir"` | the words themselves, quotes and all |
 
 </details>
 
 Each row says what it is at a glance: a colour shows its swatch, a link its site, a file its name.
 A long copy gets a title, such as the subject of a mail, a heading, the function some code defines
-or the error a trace ends with; otherwise it shows its first words. Pastille also remembers where you copied from, the web
+or the error a trace ends with; otherwise it shows its first words. <kbd>⌘</kbd><kbd>K</kbd> → *Rename…*
+names it yourself. Pastille also remembers where you copied from, the web
 page or the window, and <kbd>⌘</kbd><kbd>O</kbd> takes you back there.
 
 ## Paste it clean
@@ -101,7 +104,8 @@ two minutes without pasting.
 Most of the time you paste what you just copied, so the latest copy is always on top. Your address,
 an email, a reply you send every week come back again and again: <kbd>⌘</kbd><kbd>T</kbd> keeps a
 copy in Favorites for good. Type a few letters later, and a matching copy from your boards shows up
-before the history. A copy you have pasted three times gets a nudge in the status line.
+before the history. A copy you have pasted three times gets a nudge in the status line, and Settings → *List the history
+by number of pastes* puts the copies you paste most on top (the history stays by day otherwise).
 
 <p align="center">
   <picture>
@@ -114,6 +118,19 @@ Favorites is your first board; make others for a project or a client (<kbd>⌘</
 *Pin to a board…*). Snippets on a board can carry `{{date}}`, `{{time}}`, `{{datetime}}` and
 `{{clipboard}}`. Any search can become a board too: save `app:figma type:colour` and every colour you
 copy in Figma shows up there by itself, for as long as it stays in the history.
+
+A board can leave Pastille: <kbd>⌘</kbd><kbd>K</kbd> → *Export the board…* writes a folder where you
+pick, with `board.md` to read it anywhere, `board.json` and its images beside them, unencrypted.
+*Import a board…* brings such a folder back as a new board. On GNOME the folder is picked in a
+small GTK window of its own, since GNOME Shell cannot show one itself.
+
+To move to another computer, or keep a copy aside: <kbd>⌘</kbd><kbd>K</kbd> → *Back up the
+history…* asks for a password twice (8 characters at least) and writes one `.pastille` file with the
+history, the boards, the settings and the images, encrypted with ChaCha20-Poly1305 under a key that
+scrypt draws from the password (N = 2<sup>17</sup>, r = 8, p = 1, a random salt). *Restore a
+backup…* asks for the file, then its password, and replaces the history with it. A wrong password or
+a damaged file is refused, and the current history stays as it was. A forgotten password cannot be
+recovered.
 
 ## Private by design
 
@@ -299,8 +316,10 @@ with an example.
 | <kbd>⌘</kbd><kbd>C</kbd> | Copy without pasting |
 | <kbd>⌘</kbd><kbd>A</kbd> · <kbd>⇧</kbd><kbd>↑</kbd><kbd>↓</kbd> · <kbd>⌘</kbd>-click | Select all, extend the selection, pick copies one by one |
 | <kbd>⌫</kbd> · <kbd>⌘</kbd><kbd>Z</kbd> · <kbd>⇧</kbd><kbd>⌘</kbd><kbd>Z</kbd> | Delete the selection · undo a deletion, an edit or a pin, as many times as needed · redo |
+| <kbd>↑</kbd> in an empty search | Bring back the searches you used lately, the latest first (kept in memory only, cleared with the history) |
 | <kbd>Tab</kbd> | Switch between History and Boards |
 | <kbd>←</kbd> <kbd>→</kbd> | On Boards, go to the previous or next board |
+| <kbd>⌥</kbd><kbd>↑</kbd> <kbd>↓</kbd> · <kbd>⌥</kbd><kbd>←</kbd> <kbd>→</kbd> | On Boards, move the focused copy up or down · move the board itself; <kbd>⌘</kbd><kbd>K</kbd> also creates and renames boards |
 | <kbd>⌘</kbd><kbd>,</kbd> | Settings |
 | <kbd>Esc</kbd> | Close a sheet, then clear the selection, then close the palette |
 
@@ -321,6 +340,12 @@ The interface speaks English or French (Settings → Language).
 - It runs on macOS 12 or later, and on Linux with GNOME 46 or later (not KDE or other desktops).
 - On Linux, a paste is plain text: the formatting (HTML) of a copy is kept in the history but not
   written back, since GNOME Shell offers one format per paste to an extension.
+- It keeps text, links, code, colours, files, images (as PNG) and the formatting (HTML, RTF) of a
+  copy. It does not keep a PDF as a document (the Mac keeps an image of it), more than the first of
+  several texts or images copied at once, or the private formats of an app. On Linux it reads images
+  in PNG only and no RTF.
+- On Linux, a copy remembers its app and its window's title but not the address of a page:
+  <kbd>Ctrl</kbd><kbd>O</kbd> opens the app, not the page.
 - It is not notarised by Apple yet (see [Install](#install)).
 
 ## Questions

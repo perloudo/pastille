@@ -7,7 +7,7 @@ import Clutter from 'gi://Clutter';
 import GObject from 'gi://GObject';
 import St from 'gi://St';
 
-import {codeMarkup, fileLines, shownSize} from './preview.js';
+import {codeMarkup, fileLines, foundMarkup, shownSize} from './preview.js';
 import {SettingsPane} from './settings.js';
 
 const label = (text, style_class, {wrap = false, ...props} = {}) => {
@@ -97,6 +97,16 @@ class PastilleOverlayPane extends St.BoxLayout {
             this.add_child(this._keys);
             this.add_child(new St.ScrollView({hscrollbar_policy: St.PolicyType.NEVER, y_expand: true, child: this._body}));
             break;
+        // A password (TASK-38): one line, drawn masked; what is typed never comes back from the palette.
+        case 'secret':
+            this._hint = label('', 'pastille-keys');
+            this._field = new St.Entry({style_class: 'pastille-overlay-field', can_focus: true, x_expand: true});
+            this._field.clutter_text.password_char = '\u2022';
+            this._field.clutter_text.connect('text-changed', () => this._hooks.setOverlayQuery(this._field.get_text()));
+            this._hooks.watchKeys(this._field.clutter_text);
+            this.add_child(this._field);
+            this.add_child(this._hint);
+            break;
         case 'edit':
             this._hint = label('', 'pastille-keys');
             this._field = new St.Entry({style_class: 'pastille-edit-field', can_focus: true, x_expand: true, y_expand: true});
@@ -154,6 +164,11 @@ class PastilleOverlayPane extends St.BoxLayout {
             this._hint.text = overlay.hint;
             if (this._field.get_text() !== overlay.text) this._field.set_text(overlay.text);
             break;
+        case 'secret':
+            this._title.text = overlay.title;
+            this._hint.text = overlay.hint;
+            if (overlay.empty && this._field.get_text() !== '') this._field.set_text('');
+            break;
         case 'access':
             this._title.text = overlay.title;
             this._text.text = overlay.text;
@@ -185,10 +200,15 @@ class PastilleOverlayPane extends St.BoxLayout {
             return l;
         };
         switch (preview.type) {
-        case 'text': return [text(preview.text, 'pastille-preview-text')];
+        case 'text': {
+            if (!preview.found) return [text(preview.text, 'pastille-preview-text')];
+            const found = text('', 'pastille-preview-text');
+            found.clutter_text.set_markup(foundMarkup(preview.text, preview.found));
+            return [found];
+        }
         case 'code': {
             const code = text('', 'pastille-preview-text mono');
-            code.clutter_text.set_markup(codeMarkup(preview.text, preview.marks));
+            code.clutter_text.set_markup(codeMarkup(preview.text, preview.marks, preview.found));
             return [code];
         }
         case 'colour': {

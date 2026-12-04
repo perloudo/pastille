@@ -2,6 +2,7 @@
 // The rows of the palette's list, or only a window of them: building a row is the cost of a
 // drawing, so a native list asks only for the rows it shows. No DOM, no controller here.
 
+import {type Found, foundRanges} from '@pastille/core/found';
 import {recognize} from '@pastille/core/recognize';
 
 import type {Section} from './entries';
@@ -15,7 +16,8 @@ import type {Item, Settings} from './types';
 /** What rows are built from: the palette's current list, focus, marks, settings and words. */
 export interface RowSource {
     sections: Section[];
-    v: {focus: number, marks: Marks};
+    /** What is typed: the places of a title it found are shown (TASK-59.5). */
+    v: {focus: number, marks: Marks, query?: string};
     settings: Settings;
     w: Words;
 }
@@ -24,7 +26,9 @@ export interface RowSource {
 export type ViewRow =
     | {type: 'section', title: string}
     | {type: 'item', index: number, id: string, title: string, detail: string, kind: string, mono: boolean,
-        focused: boolean, marked: boolean, imagePath?: string, swatch?: string, number?: string};
+        focused: boolean, marked: boolean, imagePath?: string, swatch?: string, number?: string,
+        /** The places of the title that the search found, to highlight. */
+        found?: Found[]};
 
 export const numberKey = (index: number): string | undefined => index < 9 ? `${MOD}${index + 1}` : undefined;
 
@@ -77,10 +81,13 @@ export function rows(p: RowSource, window?: RowWindow): Rows {
 
 function itemRow(p: RowSource, item: Item, index: number, focused: boolean): ViewRow {
     const seen = recognize(item);
+    const title = rowTitle(item, p.settings, p.w);
+    const found = p.v.query ? foundRanges(title, p.v.query) : [];
     return {
         type: 'item', index, id: item.id, kind: item.kind, mono: item.kind === 'code', focused,
         marked: p.v.marks.ids.has(item.id),
-        title: rowTitle(item, p.settings, p.w), detail: rowDetail(item, p.settings, p.w),
+        title, detail: rowDetail(item, p.settings, p.w),
+        ...(found.length ? {found} : {}),
         ...(shownImage(item) ? {imagePath: shownImage(item)} : {}),
         ...(seen.swatch ? {swatch: seen.swatch} : {}),
         ...(numberKey(index) ? {number: numberKey(index)} : {}),

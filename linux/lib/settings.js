@@ -29,6 +29,7 @@ export function defaults(preferred = GLib.get_language_names()) {
         defaultAppsAdded: false,
         openAtLogin: true,
         pausedUntil: 0,
+        rankByUse: false,
     };
 }
 
@@ -113,6 +114,7 @@ export function validated(raw, preferred) {
         defaultAppsAdded: true,
         openAtLogin: bool('openAtLogin'),
         pausedUntil,
+        rankByUse: bool('rankByUse'),
     };
 }
 

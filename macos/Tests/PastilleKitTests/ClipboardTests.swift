@@ -93,3 +93,58 @@ private func pixels(_ png: Data) -> [UInt8] {
     let rgba = gradient(opacity: 0.5).representation(using: .png, properties: [:])!
     #expect(compactPNG(rgba) == rgba)
 }
+
+/// Each format kept goes onto the pasteboard, is read as Pastille reads a copy, goes through the
+/// palette's code as a paste (the bundled engine), and is written back: the bytes are those that
+/// went in. An image is re-encoded as PNG when kept: its pixels are compared (TASK-32).
+@MainActor @Test func eachKeptFormatComesBackOutByteForByte() throws {
+    let html = "<p>Café <b>crème</b></p>"
+    let rtf = #"{\rtf1\ansi\deff0{\fonttbl{\f0 Helvetica;}}\f0 Caf\'e9 {\b cr\'e8me}}"#
+    let text = privateBoard()
+    text.board.clearContents()
+    text.board.setString("Café crème — 3 €\nligne 2", forType: .string)
+    text.board.setString(html, forType: .html)
+    text.board.setData(Data(rtf.utf8), forType: .rtf)
+    let paths = ["/tmp/pastille-a.txt", "/tmp/pastille b é.pdf"]
+    let files = privateBoard()
+    files.board.clearContents()
+    #expect(files.board.writeObjects(paths.map { URL(fileURLWithPath: $0) as NSURL }))
+    let png = gradient(opacity: 1).representation(using: .png, properties: [:])!
+    let image = privateBoard()
+    image.board.clearContents()
+    #expect(image.board.setData(png, forType: .png))
+
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("pastille-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let save: (String, Data) -> String? = { hash, data in
+        let url = dir.appendingPathComponent("\(hash).png")
+        return (try? data.write(to: url)) == nil ? nil : url.path
+    }
+    let backend = FakeBackend()
+    backend.waiting = try [text, files, image].enumerated().map { i, pb in
+        var clip = try #require(pb.read(pb.snapshot(front: nil), saveImage: save))
+        clip.copiedAt = (Date().timeIntervalSince1970 - Double(30 - i)) * 1000
+        return try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(clip)) as? [String: Any])
+    }
+    let host = try startedHost(backend)
+    settle()
+    for query in ["crème", "pastille", "type:image"] {
+        host.setQuery(query)
+        #expect(host.key(Press(key: "Enter")))
+        settle()
+    }
+    let pasted = backend.asked.filter { $0.0 == "paste" }.compactMap { $0.1["clip"] as? [String: Any] }.map(PasteContent.init(json:))
+    try #require(pasted.count == 3)
+
+    let out = privateBoard()
+    try out.write(pasted[0])
+    for type in [NSPasteboard.PasteboardType.string, .html, .rtf] {
+        #expect(out.board.data(forType: type) == text.board.data(forType: type), "\(type.rawValue)")
+    }
+    try out.write(pasted[1])
+    #expect(out.snapshot(front: nil).files == paths)
+    let kept = try #require(pasted[2].imagePath)
+    try out.write(pasted[2], image: try Data(contentsOf: URL(fileURLWithPath: kept)))
+    #expect(pixels(try #require(out.board.data(forType: .png))) == pixels(png))
+}

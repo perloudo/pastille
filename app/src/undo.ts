@@ -20,7 +20,15 @@ export type Gesture =
     | {kind: 'unpin', n: number, board: BoardName}
     | {kind: 'pin', n: number, board: BoardName}
     | {kind: 'removeBoard', board: BoardName}
-    | {kind: 'edit'};
+    | {kind: 'edit'}
+    | {kind: 'rename'}
+    | {kind: 'toTop', n: number}
+    | {kind: 'pinFor', n: number}
+    | {kind: 'unpinFor', n: number}
+    | {kind: 'renameBoard', board: BoardName}
+    | {kind: 'moveBoard', board: BoardName}
+    | {kind: 'moveCopy', board: BoardName}
+    | {kind: 'importBoard', board: BoardName};
 
 interface UndoEntry<S> {
     readonly before: S;

@@ -88,7 +88,7 @@ function haystackOf(item) {
                 return u;
             }
         });
-        text = normalize([item.text ?? '', item.ocrText ?? '', ...uris, item.kind, ...placesOf(item)].join('\n'));
+        text = normalize([item.name ?? '', item.text ?? '', item.ocrText ?? '', ...uris, item.kind, ...placesOf(item)].join('\n'));
         haystacks.set(item, text);
     }
     return text;

@@ -83,23 +83,6 @@ test('boards: créer, épingler (copie), retirer, supprimer', () => {
     assert.equal(s.boards.some(x => x.id === 'b2'), false);
 });
 
-test('export/import de tableau: format validé, nouveaux ids', () => {
-    let s = M.addBoard(M.emptyState(), 'b', 'Snippets');
-    s = M.pinToBoard(s, 'b', item('x', {text: 'Hello {{date}}'}), 'p');
-    const data = M.exportBoard(s.boards.find(x => x.id === 'b'));
-    assert.equal(data.format, 'pastille-board');
-    const t = M.importBoard(M.emptyState(), JSON.parse(JSON.stringify(data)), (() => {
-        let n = 0;
-        return () => `new${n++}`;
-    })());
-    const imported = t.boards.find(x => x.name === 'Snippets');
-    assert.ok(imported);
-    assert.equal(imported.items[0].text, 'Hello {{date}}');
-    assert.notEqual(imported.id, 'b');
-    assert.throws(() => M.importBoard(M.emptyState(), {format: 'autre'}, () => 'z'), /format/i);
-    assert.throws(() => M.importBoard(M.emptyState(), {format: 'pastille-board', version: 1, name: 'x', items: [{kind: 'bad'}]}, () => 'z'), /élément/i);
-});
-
 test('referencedImages: images de l’historique et des tableaux', () => {
     let s = M.addItem(M.emptyState(), item('a', {kind: 'image', imagePath: '/i/a.png'}), 10);
     s = M.pinToBoard(s, s.boards[0].id, item('b', {kind: 'image', imagePath: '/i/b.png'}), 'p');

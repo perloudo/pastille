@@ -3,6 +3,7 @@
 
 import {imageSrc} from './native';
 
+import {MIN_PASSWORD} from './backupflow.ts';
 import {actionRows, boardRows, helpRows} from './choices';
 import {MOD, type Palette} from './controller';
 import {h} from './dom';
@@ -13,7 +14,7 @@ import {shortcutOf} from './shortcut';
 import type {Settings} from './types';
 import {pretty} from './view';
 import {TUTORIALS, tutorialCard} from './tutorials';
-import {previewOf, type Preview} from './preview';
+import {previewOf, previewTitle, type Preview} from './preview';
 import {riskWords} from './viewmodel';
 
 export function renderOverlay(p: Palette): HTMLElement | null {
@@ -22,6 +23,8 @@ export function renderOverlay(p: Palette): HTMLElement | null {
     case 'boards': return boardPicker(p);
     case 'preview': return previewSheet(p);
     case 'edit': return editor(p);
+    case 'rename': return renamer(p);
+    case 'secret': return secretField(p);
     case 'settings': return settingsSheet(p);
     case 'access': return accessCard(p);
     case 'risky': return riskyCard(p);
@@ -109,7 +112,7 @@ function previewSheet(p: Palette): HTMLElement | null {
     const item = p.v.subject;
     if (!item) return null;
     return sheet(w('preview.title'),
-        h('div', {class: 'sheet-head'}, h('strong', {}, w('preview.title')), h('kbd', {}, `${MOD}Y`)),
+        h('div', {class: 'sheet-head'}, h('strong', {}, previewTitle(item, w, p.settings.lang)), h('kbd', {}, `${MOD}Y`)),
         h('div', {class: 'sheet-body'}, previewBody(previewOf(item, w))));
 }
 
@@ -120,6 +123,25 @@ function editor(p: Palette): HTMLElement {
         h('textarea', {id: 'ov-text', class: 'editor', 'aria-label': w('edit.title'), spellcheck: 'false',
             onInput: (e: Event) => { p.v.overlayQuery = (e.target as HTMLTextAreaElement).value; }},
         p.v.overlayQuery));
+}
+
+function renamer(p: Palette): HTMLElement {
+    const w = p.w;
+    return sheet(w('rename.title'),
+        h('div', {class: 'sheet-head'}, h('strong', {}, w('rename.title')), h('span', {class: 'muted'}, w('rename.hint'))),
+        h('input', {id: 'ov-input', class: 'sheet-input', type: 'text', 'aria-label': w('rename.title'), value: p.v.overlayQuery,
+            autocomplete: 'off', spellcheck: 'false',
+            onInput: (e: Event) => { p.v.overlayQuery = (e.target as HTMLInputElement).value; }}));
+}
+
+function secretField(p: Palette): HTMLElement {
+    const w = p.w;
+    const step = p.v.secret ?? 'backup';
+    const title = w(`secret.${step}.title`);
+    return sheet(title,
+        h('div', {class: 'sheet-head'}, h('strong', {}, title), h('span', {class: 'muted'}, w(`secret.${step}.hint`, {min: String(MIN_PASSWORD)}))),
+        h('input', {id: 'ov-input', class: 'sheet-input', type: 'password', 'aria-label': title, value: p.v.overlayQuery,
+            autocomplete: 'off', onInput: (e: Event) => { p.v.overlayQuery = (e.target as HTMLInputElement).value; }}));
 }
 
 function field(id: string, label: string, control: HTMLElement): HTMLElement {
@@ -198,6 +220,7 @@ function settingsSheet(p: Palette): HTMLElement {
             toggleField(p, 'cleanLinks', w('settings.cleanLinks')),
             toggleField(p, 'rejoinPdf', w('settings.rejoinPdf')),
             toggleField(p, 'tidyAi', w('settings.tidyAi')),
+            toggleField(p, 'rankByUse', w('settings.rankByUse')),
             toggleField(p, 'hideSecrets', w('settings.hideSecrets')),
             toggleField(p, 'openAtLogin', w('settings.openAtLogin')),
             h('div', {class: 'field stacked'}, h('span', {class: 'label'}, w('settings.excluded')), excluded),
