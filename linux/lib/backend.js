@@ -170,9 +170,12 @@ export class Backend {
 
     async saveSettings(raw) {
         const previous = this.settings;
-        const next = validated(raw);
+        // A shortcut picked in the settings is kept as chosen; the palette does not know the flag.
+        const picked = raw?.openShortcut !== undefined && raw.openShortcut !== previous.openShortcut;
+        const next = validated({...raw, shortcutChosen: Boolean(previous.shortcutChosen || raw?.shortcutChosen || picked)});
         await this.store.saveSettings(next);
         this.settings = next;
+        this.platform.mirrorSettings?.(next);
         if (next.openShortcut !== previous.openShortcut) {
             this.platform.applyShortcut(next.openShortcut);
             this.emit('shortcuts-changed');

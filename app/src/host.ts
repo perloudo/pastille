@@ -84,7 +84,8 @@ export const host = {
 
     /** Typing in an overlay's field: the filter of a list, or the text being edited. */
     setOverlayQuery: whenUnlocked((text: string) => {
-        p.v.overlayQuery = text;
+        if (p.v.overlay === 'edit') p.editText(text);
+        else p.v.overlayQuery = text;
         if (p.v.overlay === 'actions' || p.v.overlay === 'boards' || p.v.overlay === 'help') {
             p.v.overlayIndex = 0;
             p.redraw();
@@ -113,6 +114,25 @@ export const host = {
         if (shift) p.mark(index, 'extend');
         else if (command) p.mark(index, 'toggle');
         else p.paste(entry.item);
+    }),
+
+    /** What row `index` carries when dragged out of the palette, as JSON; null for no row. */
+    dragContent(index: number): string | null {
+        p.refresh();
+        const content = p.dragContent(index);
+        return content ? JSON.stringify(content) : null;
+    },
+
+    /** A row dropped on a board (TASK-16). */
+    pinToBoard: whenUnlocked((index: number, boardId: string) => {
+        p.refresh();
+        p.pinToBoard(index, boardId);
+    }),
+
+    /** A row of the board shown dropped at the place of row `to`. */
+    moveInBoard: whenUnlocked((index: number, to: number) => {
+        p.refresh();
+        p.moveInBoard(index, to);
     }),
 
     setTab: whenUnlocked((tab: Tab) => {

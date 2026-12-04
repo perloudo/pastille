@@ -45,6 +45,16 @@ export const Palette = GObject.registerClass({
         this._followFocus = false;
         this.isOpen = false;
 
+        // Accessibility → High Contrast, followed as it changes: the stylesheet's .high-contrast rules.
+        const settings = St.Settings.get();
+        const followContrast = () => {
+            if (settings.high_contrast) this.add_style_class_name('high-contrast');
+            else this.remove_style_class_name('high-contrast');
+        };
+        const contrastId = settings.connect('notify::high-contrast', followContrast);
+        this.connect('destroy', () => settings.disconnect(contrastId));
+        followContrast();
+
         const searchRow = new St.BoxLayout({style_class: 'pastille-search-row', x_expand: true});
         searchRow.add_child(new St.Icon({icon_name: 'edit-find-symbolic', icon_size: 16, style_class: 'pastille-lens',
             y_align: Clutter.ActorAlign.CENTER}));
@@ -54,7 +64,16 @@ export const Palette = GObject.registerClass({
             this.call(() => this._host.setQuery(this._search.get_text()));
         });
         searchRow.add_child(this._search);
-        this.add_child(searchRow);
+        // While a copy is dragged, the boards to drop it on cover the search row (TASK-16): the
+        // list under them stays where it was, so its rows stay where the pointer found them.
+        this._dropBar = new St.BoxLayout({style_class: 'pastille-drop-bar', x_expand: true, visible: false,
+            y_align: Clutter.ActorAlign.FILL});
+        const top = new St.Widget({layout_manager: new Clutter.BinLayout(), x_expand: true});
+        top.add_child(searchRow);
+        top.add_child(this._dropBar);
+        this.add_child(top);
+        /** What a dragged row can do, from the last drawing. */
+        this._drag = {boards: [], reorder: false};
 
         this._chips = new St.BoxLayout({style_class: 'pastille-chips'});
         this._tabs = new St.BoxLayout({style_class: 'pastille-tabs'});
@@ -76,6 +95,9 @@ export const Palette = GObject.registerClass({
         this._list = new RowList({
             onHover: i => this.call(() => this._host.hover(i)),
             onClick: (i, shift, ctrl) => this.call(() => this._host.click(i, shift, ctrl)),
+            onDragStart: () => this._dragStart(),
+            onDragMove: (x, y) => this._dragMove(x, y),
+            onDrop: (i, x, y) => this._drop(i, x, y),
             rowsAt: (from, count) => this.call(() => JSON.parse(this._host.rows(from, count))) ?? [],
             thumbnail,
         });
@@ -160,6 +182,8 @@ export const Palette = GObject.registerClass({
         }
         if (this._grab) Main.popModal(this._grab);
         this._grab = null;
+        this._list.cancelDrag();
+        this._endDrag();
         this.hide();
         this.emit('closed');
     }
@@ -215,7 +239,8 @@ export const Palette = GObject.registerClass({
         if (this._changed('chips', vm.chips)) this._drawChips(vm.chips);
         if (this._changed('tabs', [vm.tabs, vm.tab])) this._drawTabs(vm.tabs, vm.tab);
         if (this._changed('board', vm.board)) this._drawBoard(vm.board);
-        this._list.show(vm.rows, vm.rowsFrom, vm.rowCount, vm.sectionRows, vm.focusRow, this._followFocus);
+        this._drag = vm.drag ?? this._drag;
+        this._list.show(vm.rows, vm.rowsFrom, vm.rowCount, vm.sectionRows, vm.focusRow, this._followFocus, vm.compact);
         this._followFocus = false;
         // A text or a style set again is laid out again: each is set only when it changes.
         put(this._empty, 'visible', Boolean(vm.empty) && !vm.overlay);
@@ -267,6 +292,48 @@ export const Palette = GObject.registerClass({
             b.connect('clicked', () => this.call(() => this._host.setTab(tab.id)));
             this._tabs.add_child(b);
         }
+    }
+
+    // ── Dragging a copy (TASK-16) ────────────────────────────────────────
+
+    /** A row is dragged: the boards it can be dropped on show over the search row. */
+    _dragStart() {
+        this._dropBar.destroy_all_children();
+        for (const b of this._drag.boards) {
+            const button = new St.Button({label: b.label, style_class: 'pastille-drop-board', can_focus: false});
+            button._pastilleBoard = b.id;
+            this._dropBar.add_child(button);
+        }
+        this._dropBar.visible = this._drag.boards.length > 0;
+    }
+
+    /** The board under (x, y) on the stage, while the boards show. */
+    _boardAt(x, y) {
+        if (!this._dropBar.visible) return null;
+        return this._dropBar.get_children().find(b => {
+            const [bx, by] = b.get_transformed_position();
+            return x >= bx && x < bx + b.width && y >= by && y < by + b.height;
+        }) ?? null;
+    }
+
+    _dragMove(x, y) {
+        const over = this._boardAt(x, y);
+        for (const b of this._dropBar.get_children())
+            put(b, 'style_class', b === over ? 'pastille-drop-board over' : 'pastille-drop-board');
+    }
+
+    /** Let go on a board: pinned there. Let go on a row of a whole board: moved to its place. */
+    _drop(index, x, y) {
+        const board = this._boardAt(x, y);
+        const to = board || !this._drag.reorder ? -1 : this._list.indexAt(x, y);
+        this._endDrag();
+        if (board) this.call(() => this._host.pinToBoard(index, board._pastilleBoard));
+        else if (to >= 0 && to !== index) this.call(() => this._host.moveInBoard(index, to));
+    }
+
+    _endDrag() {
+        this._dropBar.visible = false;
+        this._dropBar.destroy_all_children();
     }
 
     _drawBoard(board) {

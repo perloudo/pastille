@@ -118,7 +118,7 @@ function editor(p: Palette): HTMLElement {
     return sheet(w('edit.title'),
         h('div', {class: 'sheet-head'}, h('strong', {}, w('edit.title')), h('span', {class: 'muted'}, w('edit.hint', {mod: MOD}))),
         h('textarea', {id: 'ov-text', class: 'editor', 'aria-label': w('edit.title'), spellcheck: 'false',
-            onInput: (e: Event) => { p.v.overlayQuery = (e.target as HTMLTextAreaElement).value; }},
+            onInput: (e: Event) => { p.editText((e.target as HTMLTextAreaElement).value); }},
         p.v.overlayQuery));
 }
 
@@ -200,6 +200,8 @@ function settingsSheet(p: Palette): HTMLElement {
             toggleField(p, 'tidyAi', w('settings.tidyAi')),
             toggleField(p, 'hideSecrets', w('settings.hideSecrets')),
             toggleField(p, 'openAtLogin', w('settings.openAtLogin')),
+            toggleField(p, 'tips', w('settings.tips')),
+            toggleField(p, 'compact', w('settings.compact')),
             h('div', {class: 'field stacked'}, h('span', {class: 'label'}, w('settings.excluded')), excluded),
             h('div', {class: 'field stacked'}, h('span', {class: 'label'}, w('settings.ocr')),
                 h('p', {class: 'muted'}, w(`ocr.${p.v.ocrEngine}`))),

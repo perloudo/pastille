@@ -23,6 +23,7 @@ import {Paster} from './lib/paste.js';
 import {PasteKey} from './lib/pastekey.js';
 import {makeSandbox} from './lib/sandbox.js';
 import {Sealer} from './lib/seal.js';
+import {changedFields, messageTrayKeys, shortcutOf, toPrefs} from './lib/prefs-keys.js';
 import {accelerator} from './lib/settings.js';
 import {Store, dataDir} from './lib/store.js';
 import {Indicator, menuWords, unsealedWords} from './ui/indicator.js';
@@ -32,10 +33,14 @@ import {pngSize} from './ui/preview.js';
 /** How long a closed palette keeps its search texts, for a quick reopening. */
 const RELIEF_SECONDS = 3;
 const SHORTCUT_KEY = 'open-shortcut';
+const FREED_KEY = 'freed-message-tray-key';
+const TRAY_SETTING = 'toggle-message-tray';
 /** Images shown at once at most; the rest are read again when shown. */
 const MAX_THUMBNAILS = 120;
 /** An image copied as a file is shown where it lies, up to this size. */
 const MAX_IMAGE_FILE = 40 * 1024 * 1024;
+/** Keys the Extensions app writes within this many ms of each other are taken in one save. */
+const PREFS_SETTLE_MS = 150;
 
 const log = (level, message) => {
     const line = `pastille: ${message}`;
@@ -60,6 +65,9 @@ export default class PastilleExtension extends Extension {
     disable() {
         this._generation = (this._generation ?? 0) + 1;
         this._stop();
+        // Disabled from the Extensions app or by the lock screen, Pastille gives Super+V back to the
+        // notification list; enabled again (unlocked), it takes it again. Nothing to do if never taken.
+        this._shareTrayKey(null);
     }
 
     async _start(generation) {
@@ -94,10 +102,12 @@ export default class PastilleExtension extends Extension {
                 openUri,
                 openApp,
                 applyShortcut: accel => this._applyShortcut(accel),
+                mirrorSettings: settings => this._mirrorPrefs(settings),
             },
         });
         await this._backend.load();
         if (stale()) return;
+        this._mirrorPrefs(this._backend.settings);
 
         const {createEngine} = await import(GLib.filename_to_uri(`${this.path}/engine.js`, null));
         if (stale()) return;
@@ -148,6 +158,8 @@ export default class PastilleExtension extends Extension {
         }
 
         this._applyShortcut(this._backend.settings.openShortcut);
+        // The Extensions app (prefs.js) changes these keys: the change goes to the palette, which saves it.
+        this._prefsId = this._settings.connect('changed', () => this._prefsChanged());
         this._shortcutAction = Main.wm.addKeybinding(SHORTCUT_KEY, this._settings, Meta.KeyBindingFlags.IGNORE_AUTOREPEAT,
             Shell.ActionMode.NORMAL | Shell.ActionMode.OVERVIEW | Shell.ActionMode.POPUP, () => this._toggle());
         this._keybound = true;
@@ -184,6 +196,10 @@ export default class PastilleExtension extends Extension {
         this._bus = null;
         this._clipboard?.stop();
         this._clipboard = null;
+        if (this._prefsId) this._settings?.disconnect(this._prefsId);
+        this._prefsId = 0;
+        if (this._prefsTimer) GLib.source_remove(this._prefsTimer);
+        this._prefsTimer = 0;
         if (this._keybound) Main.wm.removeKeybinding(SHORTCUT_KEY);
         this._keybound = false;
         this._shortcutAction = 0;
@@ -218,8 +234,76 @@ export default class PastilleExtension extends Extension {
             log('warn', `GNOME cannot hold the shortcut ${accel}`);
             return;
         }
-        const current = this._settings.get_strv(SHORTCUT_KEY);
-        if (current.length !== 1 || current[0] !== binding) this._settings.set_strv(SHORTCUT_KEY, [binding]);
+        // Written from settings.json, these keys are not a change made in the Extensions app.
+        this._writingPrefs(() => {
+            this._shareTrayKey(binding);
+            const current = this._settings.get_strv(SHORTCUT_KEY);
+            if (current.length !== 1 || current[0] !== binding) this._settings.set_strv(SHORTCUT_KEY, [binding]);
+        });
+    }
+
+    /** Keys written from settings.json: not a change made in the Extensions app. */
+    _writingPrefs(write) {
+        this._writing = (this._writing ?? 0) + 1;
+        try {
+            write();
+        } finally {
+            this._writing -= 1;
+        }
+    }
+
+    /** The settings the Extensions app shows, written as GSettings keys from settings.json. */
+    _mirrorPrefs(settings) {
+        this._writingPrefs(() => {
+            for (const [key, value] of Object.entries(toPrefs(settings))) {
+                const now = this._settings.get_value(key).recursiveUnpack();
+                if (now === value) continue;
+                if (typeof value === 'boolean') this._settings.set_boolean(key, value);
+                else this._settings.set_int(key, value);
+            }
+        });
+    }
+
+    /**
+     * A key the Extensions app changed: given to the palette, as if changed in its own settings. The
+     * app writes keys one by one: they are read together a moment later, in one save, so a save still
+     * on its way cannot carry an older value of a key written just after it.
+     */
+    _prefsChanged() {
+        if (this._writing || this._prefsTimer) return;
+        this._prefsTimer = GLib.timeout_add(GLib.PRIORITY_DEFAULT, PREFS_SETTLE_MS, () => {
+            this._prefsTimer = 0;
+            this._takePrefs();
+            return GLib.SOURCE_REMOVE;
+        });
+    }
+
+    _takePrefs() {
+        if (!this._host || !this._backend) return;
+        const settings = this._backend.settings;
+        const change = changedFields(settings, k => this._settings.get_value(k).recursiveUnpack());
+        const shortcut = shortcutOf(this._settings.get_strv(SHORTCUT_KEY)[0]);
+        if (shortcut && shortcut !== settings.openShortcut) change.openShortcut = shortcut;
+        if (!Object.keys(change).length) return;
+        try {
+            this._host.saveSettings(JSON.stringify({...settings, ...change}));
+        } catch (e) {
+            log('error', `settings from the Extensions app: ${e.message}`);
+        }
+    }
+
+    /** Super+V is GNOME's notification list's too (with Super+M): Pastille takes it while it is its own. */
+    _shareTrayKey(binding) {
+        try {
+            const shell = new Gio.Settings({schema_id: 'org.gnome.shell.keybindings'});
+            const tray = shell.get_strv(TRAY_SETTING);
+            const settings = this._settings ?? this.getSettings();
+            const next = messageTrayKeys(tray, binding, settings.get_boolean(FREED_KEY));
+            if (next.tray.join() !== tray.join()) shell.set_strv(TRAY_SETTING, next.tray);
+            if (next.freed !== settings.get_boolean(FREED_KEY)) settings.set_boolean(FREED_KEY, next.freed);
+        } catch (e) {
+            log('warn', `the notification list's shortcut: ${e.message}`);
+        }
     }
 
     _toggle() {

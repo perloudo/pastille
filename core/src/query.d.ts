@@ -20,3 +20,4 @@ export function matchesQuery(item: Partial<Item> & Pick<Item, 'kind'>, q: Parsed
 export function findItems<T extends Item>(items: T[], text: string, now?: number): T[];
 export function describeFilters(text: string, now?: number): FilterChip[];
 export function forgetSearches(): void;
+export function toggleKind(text: string, kind: string): string;

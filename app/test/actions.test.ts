@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 
 import {actionsFor, filterActions, type Situation} from '../src/actions.ts';
 import {words} from '../src/i18n.ts';
-import {ALT} from '../src/platform.ts';
+import {ALT, IS_MAC} from '../src/platform.ts';
 import type {Item} from '../src/types';
 
 const copy = (id: string, over: Partial<Item> = {}): Item =>
@@ -82,4 +82,18 @@ test('actions: pasting as plain text is found by those words, in English and in 
     assert.deepEqual(en.map(a => [a.id, a.keys]), [['original', `${ALT}↵`]]);
     assert.deepEqual(filterActions(actionsFor(s, words('fr')), 'texte brut').map(a => a.id), ['original']);
     assert.deepEqual(filterActions(actionsFor(s, words('en')), 'original').map(a => a.id), ['original'], 'its old name still finds it');
+});
+
+test('actions: each quick filter is found by its type, with its shortcut, and offers to come off once set', () => {
+    const s: Situation = {
+        copies: [copy('a')], tab: 'history', query: '', isFavourite: () => false, isExcluded: () => false,
+        savedSearch: false, boardName: 'Favorites', boardCount: 1, listed: 1, historySize: 1, undo: null, redo: null, paused: false,
+    };
+    const mod = IS_MAC ? '⌥⌘' : 'Ctrl+Alt+';
+    const found = (query: string, situation = s) => filterActions(actionsFor(situation, words('en')), query).map(a => [a.id, a.label, a.keys]);
+    assert.deepEqual(found('images'), [['filter-image', 'Only images', `${mod}1`]]);
+    assert.deepEqual(found('only').map(([id]) => id), ['filter-image', 'filter-text', 'filter-link', 'filter-file']);
+    assert.deepEqual(filterActions(actionsFor(s, words('fr')), 'liens').map(a => [a.id, a.label]), [['filter-link', 'Seulement les liens']]);
+    assert.deepEqual(found('links', {...s, query: 'invoice type:link'}), [['filter-link', 'Show every type, not only links', `${mod}3`]]);
+    assert.ok(!filterActions(actionsFor(s, words('en')), '').some(a => a.id.startsWith('filter-')), 'they wait to be typed');
 });

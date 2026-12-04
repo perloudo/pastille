@@ -168,6 +168,20 @@ export function adoptKept(state, newId) {
     return {...pinned, items: pinned.items.map(i => i.starred ? {...i, starred: false} : i)};
 }
 
+/**
+ * A copy of a board dropped at another place in it (dragged there): it then stands at `to`, among
+ * the board's copies. A wrong board, copy or place changes nothing.
+ */
+export function moveInBoard(state, boardId, itemId, to) {
+    const board = state.boards.find(b => b.id === boardId);
+    const from = board ? board.items.findIndex(i => i.id === itemId) : -1;
+    const place = Math.max(0, Math.min(to, (board?.items.length ?? 1) - 1));
+    if (from < 0 || from === place) return state;
+    const items = board.items.filter(i => i.id !== itemId);
+    items.splice(place, 0, board.items[from]);
+    return {...state, boards: state.boards.map(b => b === board ? {...b, items} : b)};
+}
+
 export function unpinFromBoard(state, boardId, itemId) {
     return unpinItems(state, boardId, [itemId]);
 }

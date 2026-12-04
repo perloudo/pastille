@@ -8,7 +8,7 @@ import {actionRows, boardRows, helpRows} from './choices';
 import {MOD, type Palette} from './controller';
 import {ALT} from './platform';
 import {itemsOf, worthFavouriting} from './entries';
-import {TIPS, plural, type Words} from './i18n';
+import {plural, type Words} from './i18n';
 import {previewOf, type Preview} from './preview';
 import {rows, type RowWindow, type ViewRow} from './rowlist';
 import type {Tab} from './types';
@@ -46,6 +46,10 @@ export interface ViewModel {
     rowCount: number;
     focusRow: number;
     sectionRows: number[];
+    /** Tighter rows, the title alone (settings.compact). */
+    compact: boolean;
+    /** What a row dragged can do: be dropped on one of these boards, or reorder the list. */
+    drag: {boards: Array<{id: string, label: string}>, reorder: boolean};
     empty: null | {title: string, text: string};
     status: string;
     flash: boolean;
@@ -65,7 +69,7 @@ export function emptyMessage(p: Palette): {title: string, text: string} {
     return {title: w('empty.board'), text: w('empty.boardText', {key: `${MOD}T`, mod: MOD})};
 }
 
-/** One line, the most useful thing to say now: a confirmation, the selection, what was protected, or a tip. */
+/** One line, the most useful thing to say now: a confirmation, the selection, what was protected, or this opening's tip. */
 export function statusText(p: Palette): string {
     const w = p.w;
     const {v} = p;
@@ -76,11 +80,14 @@ export function statusText(p: Palette): string {
         if (v.ignored.secret) return plural(w, 'status.ignored', v.ignored.secret);
         if (v.ignored.excluded) return plural(w, 'status.excluded', v.ignored.excluded);
     }
-    const focused = v.tab === 'history' ? itemsOf(p.focused)[0] : undefined;
-    if (focused && worthFavouriting(focused, p.store.favouriteHashes))
-        return w('status.favourite', {n: focused.uses ?? 0, mod: MOD});
-    const tip = w(TIPS[v.tip % TIPS.length], {mod: MOD, alt: ALT});
-    return w('status.tip', {tip});
+    if (!v.tip) return '';
+    if (v.tip === 'favourite') {
+        // The nudge speaks of the copy it was given for, and goes when the focus leaves it.
+        const focused = v.tab === 'history' ? itemsOf(p.focused)[0] : undefined;
+        return focused && worthFavouriting(focused, p.store.favouriteHashes)
+            ? w('status.favourite', {n: focused.uses ?? 0, mod: MOD}) : '';
+    }
+    return w('status.tip', {tip: w(v.tip, {mod: MOD, alt: ALT})});
 }
 
 function board(p: Palette): ViewModel['board'] {
@@ -94,6 +101,16 @@ function board(p: Palette): ViewModel['board'] {
         keys: p.store.state.boards.length > 1 ? '← →' : '',
         saved: typeof active.query === 'string' ? w('board.saved', {q: active.query}) : null,
         snippetPlaceholder: w('board.snippet'),
+    };
+}
+
+/** The boards a dragged copy can be dropped on (those that hold copies, not saved searches), and
+ * whether the list shown is a whole board, whose copies reorder by dragging. */
+function drag(p: Palette): ViewModel['drag'] {
+    const active = p.store.activeBoard;
+    return {
+        boards: p.store.state.boards.filter(b => typeof b.query !== 'string').map(b => ({id: b.id, label: p.boardName(b)})),
+        reorder: p.v.tab === 'boards' && typeof active.query !== 'string' && !p.v.query.trim(),
     };
 }
 
@@ -157,6 +174,8 @@ export function viewModel(p: Palette, window?: RowWindow): ViewModel {
         rowCount: list.rowCount,
         focusRow: list.focusRow,
         sectionRows: list.sectionRows,
+        compact: p.settings.compact,
+        drag: drag(p),
         empty: p.entries.length ? null : emptyMessage(p),
         status: statusText(p),
         flash: Boolean(p.v.flash),

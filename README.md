@@ -61,6 +61,10 @@ pastille under the field, and a click takes it away.
 | `today`, `yesterday`, `monday`… (or `aujourd'hui`, `hier`, `lundi`…) | what you copied that day |
 | `"hier soir"` | the words themselves, quotes and all |
 
+The four common types are one gesture away: <kbd>⌥</kbd><kbd>⌘</kbd><kbd>1</kbd> images,
+<kbd>⌥</kbd><kbd>⌘</kbd><kbd>2</kbd> text, <kbd>⌥</kbd><kbd>⌘</kbd><kbd>3</kbd> links, <kbd>⌥</kbd><kbd>⌘</kbd><kbd>4</kbd> files
+(<kbd>Ctrl</kbd><kbd>Alt</kbd><kbd>1</kbd>… on GNOME). The same keys again show every type.
+
 </details>
 
 Each row says what it is at a glance: a colour shows its swatch, a link its site, a file its name.
@@ -101,7 +105,7 @@ two minutes without pasting.
 Most of the time you paste what you just copied, so the latest copy is always on top. Your address,
 an email, a reply you send every week come back again and again: <kbd>⌘</kbd><kbd>T</kbd> keeps a
 copy in Favorites for good. Type a few letters later, and a matching copy from your boards shows up
-before the history. A copy you have pasted three times gets a nudge in the status line.
+before the history. The first copy you paste three times gets a nudge in the status line.
 
 <p align="center">
   <picture>
@@ -233,7 +237,8 @@ scripts/install-linux.sh             # scripts/install-linux.sh --uninstall remo
 ```
 
 Log out and back in: GNOME Shell loads extensions at login. Open the palette with
-<kbd>Ctrl</kbd><kbd>P</kbd> (in its settings, click the shortcut and type another) or from its icon in
+<kbd>Super</kbd><kbd>V</kbd> (in its settings, click the shortcut and type another; GNOME's notification
+list stays on <kbd>Super</kbd><kbd>M</kbd>) or from its icon in
 the top bar; it drops down under that icon. In the palette <kbd>Ctrl</kbd> and <kbd>Alt</kbd> play
 the parts of <kbd>⌘</kbd> and <kbd>⌥</kbd>. The history's key stays in the GNOME keyring.
 
@@ -275,7 +280,8 @@ Open the palette with <kbd>⇧</kbd><kbd>⌘</kbd><kbd>V</kbd> (or <kbd>⌘</kbd
 <kbd>⌥</kbd><kbd>⌘</kbd><kbd>V</kbd>, <kbd>⌃</kbd><kbd>⌘</kbd><kbd>V</kbd> in the settings), or click
 the menu bar icon. You never need to learn this table: <kbd>⌘</kbd><kbd>K</kbd> lists every action
 with its key, the most used first, and <kbd>⌘</kbd><kbd>K</kbd> → *Help* walks through each feature
-with an example.
+with an example. The status line also gives a tip when one fits what you are doing, each tip once
+(Settings → Tips turns them off).
 
 <p align="center">
   <picture>
@@ -293,6 +299,7 @@ with an example.
 | <kbd>⇧</kbd><kbd>↵</kbd> | Paste the selected copies one by one: the first now, the next at each <kbd>⌘</kbd><kbd>V</kbd> |
 | <kbd>⌥</kbd><kbd>↵</kbd> | Paste the original, without formatting or tidying |
 | <kbd>⌘</kbd><kbd>T</kbd> | Add to Favorites |
+| <kbd>⌥</kbd><kbd>⌘</kbd><kbd>1</kbd>…<kbd>4</kbd> | Only images, text, links or files; again, every type |
 | <kbd>⌘</kbd><kbd>K</kbd> | Every action, with its shortcut; *Help* explains each feature |
 | <kbd>⌘</kbd><kbd>Y</kbd> · <kbd>⌘</kbd><kbd>E</kbd> | Show the copy in full · edit it (<kbd>⌘</kbd><kbd>↵</kbd> saves and pastes) |
 | <kbd>⌘</kbd><kbd>O</kbd> | Open the page or the app the copy came from |

@@ -391,10 +391,18 @@ final class ChoiceCell: NSTableCellView {
 
     required init?(coder: NSCoder) { fatalError("not from a nib") }
 
+    private var chosen = false
+
     func show(_ choice: Overlay.Choice, chosen: Bool) {
         label.stringValue = choice.label
         keys.stringValue = choice.keys
-        layer?.backgroundColor = chosen ? Style.soft.cgColor : nil
+        self.chosen = chosen
+        layer?.backgroundColor = layerColor(chosen ? Style.soft : nil)
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        layer?.backgroundColor = layerColor(chosen ? Style.soft : nil)
     }
 }
 

@@ -7,12 +7,14 @@
 import AppKit
 import PastilleKit
 
-final class RowList: NSScrollView, NSTableViewDataSource, NSTableViewDelegate {
+final class RowList: NSScrollView, NSTableViewDataSource, NSTableViewDelegate, NSDraggingSource {
     private let table = ClickTable()
     /// The rows built so far, by row, and how many rows the whole list has.
     private var rows: [Int: ViewRow] = [:]
     private var rowCount = 0
     private var sectionRows: Set<Int> = []
+    /// Tighter rows, the title alone (settings.compact).
+    private var compact = false
     /// Rows of the list as the palette's script last computed it, for rows scrolled into sight.
     var rowsAt: (Range<Int>) -> [ViewRow] = { _ in [] }
     private static let page = 40
@@ -22,6 +24,13 @@ final class RowList: NSScrollView, NSTableViewDataSource, NSTableViewDelegate {
     var thumbnail: (String) -> NSImage? = { _ in nil }
     /// Whether a redraw scrolls the focused row into sight: yes after a key, not after the pointer.
     var followsFocus = true
+    /// Dragging (TASK-16): what copy `index` carries, a drag that starts and ends, a copy moved in its board.
+    var dragItems: (Int) -> [NSPasteboardItem] = { _ in [] }
+    var onDragBegan: (Int) -> Void = { _ in }
+    var onDragEnded: () -> Void = {}
+    var onMove: (Int, Int) -> Void = { _, _ in }
+    /// The list is a whole board: its copies reorder by dragging.
+    var reorder = false
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -47,6 +56,10 @@ final class RowList: NSScrollView, NSTableViewDataSource, NSTableViewDelegate {
             self.onHover(index, cell)
         }
         table.onExit = { [weak self] in self?.onLeave() }
+        table.onDragStart = { [weak self] row, event in self?.beginDrag(row: row, event: event) }
+        table.registerForDraggedTypes([RowDrag.type])
+        table.setDraggingSourceOperationMask(.copy, forLocal: false)
+        table.setDraggingSourceOperationMask([.copy, .move], forLocal: true)
         documentView = table
         drawsBackground = false
         hasVerticalScroller = true
@@ -57,11 +70,12 @@ final class RowList: NSScrollView, NSTableViewDataSource, NSTableViewDelegate {
     required init?(coder: NSCoder) { fatalError("not from a nib") }
 
     /// The rows the palette needs drawn: a window of them, from `from`, in a list of `count` rows.
-    func show(_ window: [ViewRow], from: Int, count: Int, sections: [Int], focusRow: Int) {
-        let changedShape = count != rowCount || Set(sections) != sectionRows
+    func show(_ window: [ViewRow], from: Int, count: Int, sections: [Int], focusRow: Int, compact: Bool = false) {
+        let changedShape = count != rowCount || Set(sections) != sectionRows || compact != self.compact
             || window.enumerated().contains { offset, next in rows[from + offset].map { !sameShape($0, next) } ?? true }
         rowCount = count
         sectionRows = Set(sections)
+        self.compact = compact
         rows = Dictionary(uniqueKeysWithValues: window.enumerated().map { (from + $0.offset, $0.element) })
         if changedShape {
             table.reloadData()
@@ -71,11 +85,78 @@ final class RowList: NSScrollView, NSTableViewDataSource, NSTableViewDelegate {
         if followsFocus, focusRow >= 0, focusRow < rowCount { table.scrollRowToVisible(focusRow) }
     }
 
+    /// How many rows the list shows at once.
+    var rowsInSight: Int { table.rows(in: table.visibleRect).length }
+
     /// The rows to ask for at the next drawing: those on screen, and a page around them.
     var wantedRows: Range<Int> {
         let visible = table.rows(in: table.visibleRect)
         let first = max(0, visible.location - RowList.page / 2)
         return first..<(first + max(visible.length, 15) + RowList.page)
+    }
+
+    var debugTable: NSTableView { table }
+    func debugRow(_ row: Int) -> ViewRow? { self.row(row) }
+
+    // MARK: Dragging (TASK-16)
+
+    private func beginDrag(row: Int, event: NSEvent) {
+        guard case .item(let item)? = self.row(row) else { return }
+        let items = dragItems(item.index)
+        guard !items.isEmpty else { return }
+        let frame = table.rect(ofRow: row)
+        let picture = table.view(atColumn: 0, row: row, makeIfNecessary: false).flatMap(RowList.picture)
+        let dragged = items.enumerated().map { offset, writer in
+            let dragging = NSDraggingItem(pasteboardWriter: writer)
+            dragging.setDraggingFrame(frame, contents: offset == 0 ? picture : nil)
+            return dragging
+        }
+        onDragBegan(item.index)
+        table.beginDraggingSession(with: dragged, event: event, source: self)
+    }
+
+    private static func picture(of view: NSView) -> NSImage? {
+        guard let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return nil }
+        view.cacheDisplay(in: view.bounds, to: rep)
+        let image = NSImage(size: view.bounds.size)
+        image.addRepresentation(rep)
+        return image
+    }
+
+    func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation {
+        context == .withinApplication ? [.copy, .move] : .copy
+    }
+
+    func draggingSession(_ session: NSDraggingSession, endedAt screenPoint: NSPoint, operation: NSDragOperation) {
+        onDragEnded()
+    }
+
+    func tableView(_ tableView: NSTableView, validateDrop info: NSDraggingInfo, proposedRow row: Int,
+                   proposedDropOperation dropOperation: NSTableView.DropOperation) -> NSDragOperation {
+        guard reorder, info.draggingSource as? RowList === self else { return [] }
+        if dropOperation == .on { tableView.setDropRow(row, dropOperation: .above) }
+        return .move
+    }
+
+    func tableView(_ tableView: NSTableView, acceptDrop info: NSDraggingInfo, row: Int,
+                   dropOperation: NSTableView.DropOperation) -> Bool {
+        acceptMove(info.draggingPasteboard, above: row)
+    }
+
+    /// A copy of the board shown, dropped above table row `row` (or below the last): it takes that place.
+    func acceptMove(_ pasteboard: NSPasteboard, above row: Int) -> Bool {
+        guard reorder, let from = RowDrag.index(in: pasteboard) else { return false }
+        let to: Int
+        if row >= rowCount {
+            guard case .item(let last)? = self.row(rowCount - 1) else { return false }
+            to = last.index
+        } else {
+            guard case .item(let target)? = self.row(row) else { return false }
+            to = target.index > from ? target.index - 1 : target.index
+        }
+        guard to != from else { return false }
+        onMove(from, to)
+        return true
     }
 
     /// A row, built now if it was not sent with the drawing.
@@ -133,7 +214,8 @@ final class RowList: NSScrollView, NSTableViewDataSource, NSTableViewDelegate {
     func numberOfRows(in tableView: NSTableView) -> Int { rowCount }
 
     func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
-        sectionRows.contains(row) ? Style.sectionHeight : Style.rowHeight
+        sectionRows.contains(row) ? (compact ? Style.compactSectionHeight : Style.sectionHeight)
+            : (compact ? Style.compactRowHeight : Style.rowHeight)
     }
 
     func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool { false }
@@ -149,7 +231,7 @@ final class RowList: NSScrollView, NSTableViewDataSource, NSTableViewDelegate {
             return cell
         case .item(let item)?:
             let cell = spareCells.popLast() ?? ItemCell()
-            cell.show(item, thumbnail: item.imagePath.flatMap(thumbnail))
+            cell.show(item, thumbnail: item.imagePath.flatMap(thumbnail), compact: compact)
             return cell
         }
     }
@@ -158,6 +240,10 @@ final class RowList: NSScrollView, NSTableViewDataSource, NSTableViewDelegate {
 /// A table that reports clicks with their modifiers, and where the pointer moves.
 final class ClickTable: NSTableView {
     var onClick: (Int, NSEvent) -> Void = { _, _ in }
+    /// The pointer moved far enough with the button down on a row: that row is dragged (TASK-16).
+    var onDragStart: (Int, NSEvent) -> Void = { _, _ in }
+    private var press = PressTracker()
+    private var pressEvent: NSEvent?
     var onMove: (Int) -> Void = { _ in }
     var onExit: () -> Void = {}
     private var lastRow = -1
@@ -181,9 +267,23 @@ final class ClickTable: NSTableView {
         onExit()
     }
 
+    /// A row pastes when the button comes up on it, not when it goes down: a press may become a drag.
     override func mouseDown(with event: NSEvent) {
-        let row = self.row(at: convert(event.locationInWindow, from: nil))
-        if row >= 0 { onClick(row, event) }
+        let point = convert(event.locationInWindow, from: nil)
+        let row = self.row(at: point)
+        guard row >= 0 else { return }
+        press.down(row: row, at: point)
+        pressEvent = event
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard let row = press.moved(to: convert(event.locationInWindow, from: nil)) else { return }
+        onDragStart(row, pressEvent ?? event)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        pressEvent = nil
+        if case .click(let row)? = press.up() { onClick(row, event) }
     }
 }
 

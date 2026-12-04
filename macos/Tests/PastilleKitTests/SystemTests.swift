@@ -83,6 +83,24 @@ import Testing
     #expect(!Settings.restore(letGo.json(), lang: "fr").captureRules.excluded.contains(bitwarden), "an app let go is not added back")
 }
 
+@Test func tipsAreOnForAnOlderFileAndWhatWasSeenIsKeptOnSave() throws {
+    let older = Settings.restore(#"{"lang":"en"}"#, lang: "en")
+    #expect(older.tips && older.tipsSeen.isEmpty)
+    var seen = older
+    seen.tips = false
+    seen.tipsSeen = ["tip.actions"]
+    let again = try Settings.decode(seen.json())
+    #expect(!again.tips && again.tipsSeen == ["tip.actions"])
+}
+
+@Test func compactModeIsOffForAnOlderFileAndKeptOnSave() throws {
+    let older = Settings.restore(#"{"lang":"en"}"#, lang: "en")
+    #expect(!older.compact)
+    var compact = older
+    compact.compact = true
+    #expect(try Settings.decode(compact.json()).compact)
+}
+
 @Test func benchAndDevBuildsKeepToThemselves() {
     #expect(Build(bundle: "io.github.perloudo.pastille") == .released)
     #expect(Build(bundle: nil) == .released)

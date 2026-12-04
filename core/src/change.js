@@ -18,7 +18,7 @@ function applyToList(current, from, to, modify) {
     const fromById = new Map(from.map(x => [x.id, x]));
     const toById = new Map(to.map(x => [x.id, x]));
     let changed = false;
-    const kept = current.flatMap(x => {
+    let kept = current.flatMap(x => {
         const before = fromById.get(x.id);
         const after = toById.get(x.id);
         if (before && !after) {
@@ -46,10 +46,31 @@ function applyToList(current, from, to, modify) {
             (anchor === null ? leading : following.get(anchor)).push(x);
         }
     }
+    const ordered = reorder(kept, from, to);
+    if (ordered !== kept) {
+        changed = true;
+        kept = ordered;
+    }
     if (!leading.length && ![...following.values()].some(group => group.length)) return changed ? kept : current;
     // With nothing before it, a thing comes back before what followed it; with nothing left around it, last.
     const list = kept.flatMap(x => [...(x.id === firstAnchor ? leading : []), x, ...(following.get(x.id) ?? [])]);
     return firstAnchor === null ? [...list, ...leading] : list;
+}
+
+/**
+ * When the change moved things (those in both `from` and `to` stand in another order), the same
+ * things in `list` take the order of `to`, in the places they hold now; the rest stays.
+ */
+function reorder(list, from, to) {
+    const inFrom = new Set(from.map(x => x.id));
+    const both = to.filter(x => inFrom.has(x.id)).map(x => x.id);
+    const inTo = new Set(both);
+    const before = from.filter(x => inTo.has(x.id)).map(x => x.id);
+    if (before.every((id, i) => id === both[i])) return list;
+    const rank = new Map(both.map((id, i) => [id, i]));
+    const moved = list.filter(x => rank.has(x.id)).sort((a, b) => rank.get(a.id) - rank.get(b.id));
+    let next = 0;
+    return list.map(x => rank.has(x.id) ? moved[next++] : x);
 }
 
 /** A board the change modified: its name, its search and its copies as the change left them. */

@@ -8,13 +8,51 @@ import PastilleKit
 enum Style {
     static let rowHeight: CGFloat = 40
     static let sectionHeight: CGFloat = 26
+    /// Compact mode (settings.compact): the title alone on one line, a third more rows in sight.
+    static let compactRowHeight: CGFloat = 30
+    static let compactSectionHeight: CGFloat = 20
     static let radius: CGFloat = 12
-    static let accent = NSColor(name: nil) { $0.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-        ? NSColor(red: 0.545, green: 0.522, blue: 1, alpha: 1) : NSColor(red: 0.31, green: 0.275, blue: 0.898, alpha: 1) }
-    static let soft = NSColor.labelColor.withAlphaComponent(0.06)
-    static let marked = NSColor(name: nil) { $0.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-        ? NSColor(red: 0.545, green: 0.522, blue: 1, alpha: 0.17) : NSColor(red: 0.31, green: 0.275, blue: 0.898, alpha: 0.11) }
-    static let line = NSColor.labelColor.withAlphaComponent(0.09)
+    /// How an appearance shows the palette: dark or light, and whether Increase contrast is on.
+    static func tone(_ appearance: NSAppearance) -> (dark: Bool, highContrast: Bool) {
+        tone(appearance.bestMatch(from: [.aqua, .darkAqua, .accessibilityHighContrastAqua, .accessibilityHighContrastDarkAqua]))
+    }
+
+    /// The same from the name an appearance matches best. The high-contrast names come only from
+    /// bestMatch, while Increase contrast is on: no NSAppearance can be made with them.
+    static func tone(_ name: NSAppearance.Name?) -> (dark: Bool, highContrast: Bool) {
+        let high = name == .accessibilityHighContrastAqua || name == .accessibilityHighContrastDarkAqua
+        return (name == .darkAqua || name == .accessibilityHighContrastDarkAqua, high)
+    }
+
+    /// A colour of the palette for each appearance, the web palette's (app/src/styles.css), drawn
+    /// stronger when Increase contrast is on.
+    private static func dynamic(_ pick: @escaping (_ dark: Bool, _ highContrast: Bool) -> NSColor) -> NSColor {
+        NSColor(name: nil) { appearance in
+            let (dark, high) = tone(appearance)
+            return pick(dark, high)
+        }
+    }
+
+    /// The text colour, faded: white on dark, near black on light.
+    private static func ink(_ dark: Bool, _ alpha: CGFloat) -> NSColor {
+        dark ? NSColor(white: 1, alpha: alpha) : NSColor(red: 0.11, green: 0.106, blue: 0.133, alpha: alpha)
+    }
+
+    static func accentColor(dark: Bool, highContrast high: Bool) -> NSColor {
+        dark ? NSColor(red: 0.545, green: 0.522, blue: 1, alpha: 1)
+            : high ? NSColor(red: 0.216, green: 0.188, blue: 0.639, alpha: 1) : NSColor(red: 0.31, green: 0.275, blue: 0.898, alpha: 1)
+    }
+    static func softColor(dark: Bool, highContrast high: Bool) -> NSColor { ink(dark, high ? 0.18 : 0.06) }
+    static func markedColor(dark: Bool, highContrast high: Bool) -> NSColor {
+        dark ? NSColor(red: 0.545, green: 0.522, blue: 1, alpha: high ? 0.32 : 0.17)
+            : NSColor(red: 0.31, green: 0.275, blue: 0.898, alpha: high ? 0.24 : 0.11)
+    }
+    static func lineColor(dark: Bool, highContrast high: Bool) -> NSColor { ink(dark, high ? 0.55 : 0.09) }
+
+    static let accent = dynamic(accentColor(dark:highContrast:))
+    static let soft = dynamic(softColor(dark:highContrast:))
+    static let marked = dynamic(markedColor(dark:highContrast:))
+    static let line = dynamic(lineColor(dark:highContrast:))
 
     static func symbol(for kind: String) -> String {
         switch kind {
@@ -71,7 +109,6 @@ final class ItemCell: NSTableCellView {
         swatch.wantsLayer = true
         swatch.layer?.cornerRadius = 9
         swatch.layer?.borderWidth = 1
-        swatch.layer?.borderColor = Style.line.cgColor
         dot.wantsLayer = true
         dot.layer?.cornerRadius = 3
         title.font = .systemFont(ofSize: 13)
@@ -94,7 +131,7 @@ final class ItemCell: NSTableCellView {
             swatch.widthAnchor.constraint(equalToConstant: 18), swatch.heightAnchor.constraint(equalToConstant: 18),
             title.leadingAnchor.constraint(equalTo: glyph.trailingAnchor, constant: 10),
             title.trailingAnchor.constraint(lessThanOrEqualTo: number.leadingAnchor, constant: -8),
-            title.bottomAnchor.constraint(equalTo: centerYAnchor, constant: 1),
+            titleAboveDetail,
             detail.leadingAnchor.constraint(equalTo: title.leadingAnchor),
             detail.trailingAnchor.constraint(lessThanOrEqualTo: number.leadingAnchor, constant: -8),
             detail.topAnchor.constraint(equalTo: centerYAnchor, constant: 2),
@@ -104,6 +141,21 @@ final class ItemCell: NSTableCellView {
     }
 
     required init?(coder: NSCoder) { fatalError("not from a nib") }
+
+    /// The title above the detail, or alone and centred in a compact row.
+    private lazy var titleAboveDetail = title.bottomAnchor.constraint(equalTo: centerYAnchor, constant: 1)
+    private lazy var titleAlone = title.centerYAnchor.constraint(equalTo: centerYAnchor)
+    private var compact = false
+    var debugTitleWidth: CGFloat { title.frame.width }
+    var debugShowsDetail: Bool { !detail.isHidden }
+
+    private func setCompact(_ on: Bool) {
+        guard on != compact else { return }
+        compact = on
+        detail.isHidden = on
+        titleAboveDetail.isActive = !on
+        titleAlone.isActive = on
+    }
 
     private static let monoFont = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
     private static let textFont = NSFont.systemFont(ofSize: 13)
@@ -118,8 +170,9 @@ final class ItemCell: NSTableCellView {
     }
 
     /// Sets what changed only: a text or a font set again, even unchanged, lays the row out again.
-    func show(_ row: ViewRow.Item, thumbnail: NSImage?) {
+    func show(_ row: ViewRow.Item, thumbnail: NSImage?, compact: Bool = false) {
         let focused = row.focused
+        setCompact(compact)
         if title.stringValue != row.title { title.stringValue = row.title }
         let font = row.mono ? ItemCell.monoFont : ItemCell.textFont
         if title.font != font { title.font = font }
@@ -130,23 +183,51 @@ final class ItemCell: NSTableCellView {
             self.swatch.isHidden = false
             self.swatch.layer?.backgroundColor = color.cgColor
             glyph.image = nil
-            glyph.layer?.backgroundColor = nil
         } else {
             self.swatch.isHidden = true
             if let thumbnail {
                 glyph.image = thumbnail
-                glyph.layer?.backgroundColor = nil
             } else {
                 glyph.image = ItemCell.symbol(for: row.kind)
                 glyph.imageScaling = .scaleNone
-                glyph.layer?.backgroundColor = Style.soft.cgColor
             }
             if thumbnail != nil { glyph.imageScaling = .scaleProportionallyUpOrDown }
         }
-        layer?.backgroundColor = row.marked ? Style.marked.cgColor : focused ? Style.soft.cgColor : nil
-        dot.layer?.backgroundColor = focused ? Style.accent.cgColor : nil
+        let next = (marked: row.marked, focused: focused, softGlyph: thumbnail == nil && row.swatch.flatMap { NSColor(hex: $0) } == nil)
+        // Painted only when it changes: resolving a colour for its appearance costs, at every key.
+        if let painted, painted == next { return }
+        painted = next
+        paint()
     }
 
+    /// What the layers show: kept to paint them again when the appearance changes.
+    private var painted: (marked: Bool, focused: Bool, softGlyph: Bool)?
+
+    private func paint() {
+        guard let painted else { return }
+        layer?.backgroundColor = layerColor(painted.marked ? Style.marked : painted.focused ? Style.soft : nil)
+        dot.layer?.backgroundColor = layerColor(painted.focused ? Style.accent : nil)
+        glyph.layer?.backgroundColor = layerColor(painted.softGlyph ? Style.soft : nil)
+        swatch.layer?.borderColor = layerColor(Style.line)
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        paint()
+    }
+
+}
+
+extension NSView {
+    /// A colour as this view's appearance shows it now: a layer keeps a fixed CGColor, so a view
+    /// paints its layers again from viewDidChangeEffectiveAppearance when dark mode or Increase
+    /// contrast changes.
+    func layerColor(_ color: NSColor?) -> CGColor? {
+        guard let color else { return nil }
+        var resolved = color.cgColor
+        effectiveAppearance.performAsCurrentDrawingAppearance { resolved = color.cgColor }
+        return resolved
+    }
 }
 
 extension NSColor {

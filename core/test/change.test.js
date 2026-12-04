@@ -83,3 +83,25 @@ test('nothing changed: the same state comes back', () => {
     const state = withItems('a');
     assert.equal(applyChange(state, state, state), state);
 });
+
+// Copies reordered in a board by dragging them (TASK-16).
+const boardOf = (...pinned) => ({...M.emptyState(), boards: [{id: 'b', name: 'B', items: pinned.map(id => copy(id))}]});
+const pinnedIds = state => state.boards[0].items.map(i => i.id);
+
+test('a copy moved in a board goes where it was dropped; other boards and wrong places change nothing', () => {
+    const state = boardOf('a', 'b', 'c', 'd');
+    assert.deepEqual(pinnedIds(M.moveInBoard(state, 'b', 'd', 0)), ['d', 'a', 'b', 'c']);
+    assert.deepEqual(pinnedIds(M.moveInBoard(state, 'b', 'a', 2)), ['b', 'c', 'a', 'd']);
+    assert.deepEqual(pinnedIds(M.moveInBoard(state, 'b', 'a', 99)), ['b', 'c', 'd', 'a']);
+    assert.equal(M.moveInBoard(state, 'b', 'a', 0), state);
+    assert.equal(M.moveInBoard(state, 'b', 'nope', 1), state);
+    assert.equal(M.moveInBoard(state, 'other', 'a', 1), state);
+});
+
+test('undoing a move puts the copy back, and keeps a copy pinned since', () => {
+    const before = boardOf('a', 'b', 'c');
+    const after = M.moveInBoard(before, 'b', 'c', 0);
+    const now = M.pinToBoard(after, 'b', copy('new'), 'n1');
+    assert.deepEqual(pinnedIds(applyChange(now, after, before)), ['a', 'b', 'c', 'n1']);
+    assert.deepEqual(pinnedIds(applyChange(applyChange(now, after, before), before, after)), ['c', 'a', 'b', 'n1']);
+});

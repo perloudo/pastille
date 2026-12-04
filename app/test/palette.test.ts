@@ -22,6 +22,15 @@ test('keys: ↵ pastes, ⌥↵ pastes the original; ⇧↵ needs a selection', (
     assert.equal(command(press('Enter', {shift: true}), ctx()), null);
 });
 
+test('keys: ⌥⌘1 to ⌥⌘4 filter images, text, links and files; ⌘1 still pastes', () => {
+    assert.deepEqual(command(cmd('1', {alt: true}), ctx()), {kind: 'filter', type: 'image'});
+    assert.deepEqual(command(cmd('2', {alt: true}), ctx({queryEmpty: false})), {kind: 'filter', type: 'text'});
+    assert.deepEqual(command(cmd('3', {alt: true}), ctx()), {kind: 'filter', type: 'link'});
+    assert.deepEqual(command(cmd('4', {alt: true}), ctx()), {kind: 'filter', type: 'file'});
+    assert.equal(command(cmd('5', {alt: true}), ctx()), null);
+    assert.deepEqual(command(cmd('1'), ctx()), {kind: 'pasteNth', index: 0});
+});
+
 test('keys: ⌘O opens where the copy came from', () => {
     assert.deepEqual(command(cmd('o'), ctx()), {kind: 'openSource'});
 });
@@ -213,8 +222,8 @@ test('entries: a search puts the copies pasted most and most lately first', () =
     assert.deepEqual(found.map(i => i.id), ['used', 'fresh']);
 });
 
-test('settings: ⇧⌘V opens by default on a Mac, Ctrl+P elsewhere; a pause ends on its own', () => {
-    assert.equal(DEFAULT_SETTINGS.openShortcut, IS_MAC ? 'Cmd+Shift+V' : 'Ctrl+P');
+test('settings: ⇧⌘V opens by default on a Mac, Super+V elsewhere; a pause ends on its own', () => {
+    assert.equal(DEFAULT_SETTINGS.openShortcut, IS_MAC ? 'Cmd+Shift+V' : 'Super+V');
     const now = new Date(2026, 10, 27, 15).getTime();
     assert.equal(pauseEnd('5min', now), now + 300_000);
     assert.equal(pauseEnd('1h', now), now + 3_600_000);

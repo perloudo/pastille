@@ -152,3 +152,15 @@ export function describeFilters(text, now = Date.now()) {
         return [{token: token.raw, type: f.type, without}];
     });
 }
+
+/**
+ * The query with `kind` as its only type filter, in one gesture; when it already filters `kind`,
+ * the query without it. Its other words and filters stay as typed.
+ */
+export function toggleKind(text, kind) {
+    const tokens = tokenize(text ?? '');
+    const isKind = token => readFilter(token, 0)?.type === 'kind';
+    const had = tokens.some(token => isKind(token) && readFilter(token, 0).kind === kind);
+    const kept = tokens.filter(token => !isKind(token)).map(t => t.raw);
+    return (had ? kept : [...kept, `type:${kind}`]).join(' ');
+}

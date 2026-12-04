@@ -44,9 +44,20 @@ remove_old_app() {
     rm -f "$OLD_BIN" "$OLD_ICON" "$CONFIG/autostart/$ID.desktop"
 }
 
+# Super+V, taken from GNOME's notification list while it opened Pastille, goes back to it.
+give_back_tray_key() {
+    local schemas="${EXTENSIONS:?}/$UUID/schemas" tray
+    [[ -d "$schemas" ]] || return 0
+    [[ "$(gsettings --schemadir "$schemas" get org.gnome.shell.extensions.pastille freed-message-tray-key 2>/dev/null)" == true ]] || return 0
+    tray="$(gsettings get org.gnome.shell.keybindings toggle-message-tray)"
+    [[ "$tray" == *"'<Super>v'"* ]] || gsettings set org.gnome.shell.keybindings toggle-message-tray "${tray%]}, '<Super>v']"
+    gsettings --schemadir "$schemas" set org.gnome.shell.extensions.pastille freed-message-tray-key false
+}
+
 if [[ "${1:-}" == "--uninstall" ]]; then
     remove_old_app
     gnome-extensions disable "$UUID" 2>/dev/null || true
+    give_back_tray_key
     rm -rf "${EXTENSIONS:?}/$UUID" "$DESKTOP"
     command -v update-desktop-database >/dev/null && update-desktop-database -q "$DATA/applications" || true
     echo "Pastille uninstalled; it leaves GNOME Shell at the next login. The history stays in $DATA/$ID; remove that folder to forget it."
@@ -103,5 +114,5 @@ command -v tesseract >/dev/null || \
 if gnome-extensions info "$UUID" 2>/dev/null | grep -q 'State: ACTIVE'; then
     echo "Pastille updated: log out and back in to run the new version (GNOME Shell loads extensions at login)."
 else
-    echo "Pastille installed: log out and back in, then open it with Ctrl+P (change it in its settings) or from its icon in the top bar."
+    echo "Pastille installed: log out and back in, then open it with Super+V (change it in its settings) or from its icon in the top bar."
 fi

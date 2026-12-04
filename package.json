@@ -9,8 +9,8 @@
     "app"
   ],
   "scripts": {
-    "test": "node --test core/test/*.test.js app/test/*.test.ts engine/test/*.test.js macos/test/*.test.js benchmarks/test/*.test.js",
-    "coverage": "node --test --experimental-test-coverage core/test/*.test.js app/test/*.test.ts engine/test/*.test.js macos/test/*.test.js benchmarks/test/*.test.js",
+    "test": "node --test core/test/*.test.js app/test/*.test.ts engine/test/*.test.js macos/test/*.test.js benchmarks/test/*.test.js linux/test/*.node.test.js",
+    "coverage": "node --test --experimental-test-coverage core/test/*.test.js app/test/*.test.ts engine/test/*.test.js macos/test/*.test.js benchmarks/test/*.test.js linux/test/*.node.test.js",
     "lint": "biome lint",
     "deadcode": "knip",
     "e2e": "npm run e2e --workspace app",

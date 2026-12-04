@@ -4,7 +4,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 
 import * as M from '../src/model.js';
-import {parseQuery, matchesQuery, describeFilters} from '../src/query.js';
+import {parseQuery, matchesQuery, describeFilters, toggleKind} from '../src/query.js';
 import {rankByUse} from '../src/search.js';
 import {looksSecret, looksOneTime} from '../src/secrets.js';
 import {prune, ONE_TIME_TTL_MS} from '../src/retention.js';
@@ -83,6 +83,15 @@ test('PAS-60: the filters read back as pastilles, each with the text that remove
     assert.deepEqual(chips.map(c => c.token), ['app:Mail', 'hier']);
     assert.deepEqual(chips.map(c => c.type), ['app', 'day']);
     assert.equal(chips[0].without, 'facture hier');
+});
+
+test('TASK-21: one gesture sets a type filter, replaces another one, and takes it off again', () => {
+    assert.equal(toggleKind('', 'image'), 'type:image');
+    assert.equal(toggleKind('facture app:Mail', 'link'), 'facture app:Mail type:link');
+    assert.equal(toggleKind('facture type:lien', 'image'), 'facture type:image', 'one type at a time');
+    assert.equal(toggleKind('facture type:lien', 'link'), 'facture', 'the same type again takes it off');
+    assert.equal(toggleKind('"type:image"', 'image'), '"type:image" type:image', 'quoted words are not a filter');
+    assert.deepEqual(describeFilters(toggleKind('', 'file')).map(c => [c.token, c.type]), [['type:file', 'kind']]);
 });
 
 test('PAS-52: a one-time code is forgotten two minutes after it was copied', () => {

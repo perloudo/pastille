@@ -221,6 +221,12 @@ export class Store {
     forgetApp = (bundle: string) => this.removeCopies(M.forgetApp(this.state, bundle), 'forget');
     forgetDay = (ts: number) => this.removeCopies(M.forgetDay(this.state, ts), 'forget');
 
+    /** A copy of a board dragged to another place in it. */
+    moveInBoard(boardId: string, id: string, to: number): void {
+        const next = M.moveInBoard(this.state, boardId, id, to);
+        if (next !== this.state) this.change(next, {kind: 'move', board: this.boardOf(boardId)});
+    }
+
     unpin(boardId: string, ids: string[]): void {
         this.change(M.unpinItems(this.state, boardId, ids), {kind: 'unpin', n: ids.length, board: this.boardOf(boardId)});
     }

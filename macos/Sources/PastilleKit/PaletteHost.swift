@@ -183,6 +183,16 @@ public final class PaletteHost {
     public func hover(_ index: Int) { call("hover", index) }
     public func click(_ index: Int, shift: Bool, command: Bool) { call("click", index, shift, command) }
     public func setTab(_ tab: String) { call("setTab", tab) }
+    /// A copy dropped on a board, and one dragged to another place of the board shown (TASK-16).
+    public func pinToBoard(_ index: Int, _ board: String) { call("pinToBoard", index, board) }
+    public func moveInBoard(_ index: Int, to: Int) { call("moveInBoard", index, to) }
+    /// What copy `index` carries when dragged out: what pasting it would write; nil for no copy.
+    public func dragContent(_ index: Int) -> PasteContent? {
+        guard let json = call("dragContent", index)?.toString(),
+              let raw = (try? JSONSerialization.jsonObject(with: Data(json.utf8), options: .fragmentsAllowed)) as? [String: Any]
+        else { return nil }
+        return PasteContent(json: raw)
+    }
     public func setBoard(_ id: String) { call("setBoard", id) }
     public func newBoard() { call("newBoard") }
     public func addSnippet(_ text: String) { call("addSnippet", text) }

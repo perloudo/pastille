@@ -21,6 +21,9 @@ final class Palette: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSTextView
     private let tabs = NSStackView()
     private let boardBar = BoardBar()
     private let list = RowList()
+    private let dropBar = BoardDropBar()
+    /// What a dragged row can do, from the last drawing.
+    private var drawnDrag: ViewModel.Drag?
     private let empty = NSTextField(wrappingLabelWithString: "")
     private let status = NSTextField(labelWithString: "")
     private let actionsButton = NSButton(title: "", target: nil, action: nil)
@@ -62,6 +65,17 @@ final class Palette: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSTextView
     var debugChosenAction: Int? { overlay.drawnChoice }
     func debugRender() { render() }
     var debugCells: [NSView] { list.debugCells }
+    var debugRowsInSight: Int { list.rowsInSight }
+    /// Dragging (TASK-16): a drag of copy `index` begins, the boards shown to drop it on, a drop on one.
+    func debugBeginDrag(index: Int) { list.onDragBegan(index) }
+    var debugDropBoards: [String] { dropBar.isHidden ? [] : dropBar.boards }
+    func debugDrop(on board: String, _ pasteboard: NSPasteboard) -> Bool { dropBar.accept(pasteboard, on: board) }
+
+    /// What copy `index` carries when dragged out of the palette: what pasting it would write.
+    private func dragItems(_ index: Int) -> [NSPasteboardItem] {
+        guard let content = host.dragContent(index) else { return [] }
+        return RowDrag.items(index: index, content: content, image: content.imagePath.flatMap(backend.imageData))
+    }
     /// Lays out and draws the whole window, as AppKit does before a frame reaches the screen.
     func debugDisplay() {
         debugLayout()
@@ -102,7 +116,7 @@ final class Palette: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSTextView
         panel.contentMinSize = Palette.size
         panel.contentMaxSize = Palette.size
 
-        let background = NSVisualEffectView()
+        let background = PaletteBackground()
         background.material = .popover
         background.state = .active
         background.blendingMode = .behindWindow
@@ -113,7 +127,7 @@ final class Palette: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSTextView
         background.layer?.cornerRadius = Style.radius
         background.layer?.masksToBounds = true
         background.layer?.borderWidth = 1
-        background.layer?.borderColor = Style.line.cgColor
+        background.viewDidChangeEffectiveAppearance()
         panel.contentView = background
 
         let lens = NSImageView(image: NSImage(systemSymbolName: "magnifyingglass", accessibilityDescription: nil)!)
@@ -132,6 +146,11 @@ final class Palette: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSTextView
         list.onHover = { [weak self] index, cell in self?.hovered(index, cell) }
         list.onClick = { [weak self] index, shift, command in self?.host.click(index, shift: shift, command: command) }
         list.onLeave = { [weak self] in self?.hidePeek() }
+        list.dragItems = { [weak self] index in self?.dragItems(index) ?? [] }
+        list.onDragBegan = { [weak self] _ in self?.dropBar.show(self?.drawnDrag?.boards ?? []) }
+        list.onDragEnded = { [weak self] in self?.dropBar.clear() }
+        list.onMove = { [weak self] from, to in self?.host.moveInBoard(from, to: to) }
+        dropBar.onDrop = { [weak self] board, index in self?.host.pinToBoard(index, board) }
         list.thumbnail = { [weak self] in self?.backend.thumbnail($0) }
         list.rowsAt = { [weak self] window in (try? self?.host.rows(window)) ?? [] }
         boardBar.onPick = { [weak self] in self?.host.setBoard($0) }
@@ -164,7 +183,7 @@ final class Palette: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSTextView
         head.orientation = .vertical
         head.alignment = .leading
         head.spacing = 8
-        for v in [lens, search, head, headRule, list, empty, footRule, status, actionsButton, overlay] as [NSView] {
+        for v in [lens, search, head, headRule, list, empty, footRule, status, actionsButton, overlay, dropBar] as [NSView] {
             v.translatesAutoresizingMaskIntoConstraints = false
             background.addSubview(v)
         }
@@ -174,6 +193,11 @@ final class Palette: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSTextView
             search.leadingAnchor.constraint(equalTo: lens.trailingAnchor, constant: 8),
             search.trailingAnchor.constraint(equalTo: background.trailingAnchor, constant: -12),
             search.topAnchor.constraint(equalTo: background.topAnchor, constant: 12),
+            // While a copy is dragged, the boards to drop it on cover the search row; the list stays put.
+            dropBar.topAnchor.constraint(equalTo: background.topAnchor, constant: 6),
+            dropBar.leadingAnchor.constraint(equalTo: background.leadingAnchor, constant: 8),
+            dropBar.trailingAnchor.constraint(lessThanOrEqualTo: background.trailingAnchor, constant: -8),
+            dropBar.bottomAnchor.constraint(equalTo: search.bottomAnchor, constant: 4),
             head.topAnchor.constraint(equalTo: search.bottomAnchor, constant: 8),
             head.leadingAnchor.constraint(equalTo: background.leadingAnchor, constant: 14),
             head.trailingAnchor.constraint(equalTo: background.trailingAnchor, constant: -14),
@@ -287,10 +311,14 @@ final class Palette: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSTextView
         drawChips(vm.chips)
         drawTabs(vm.tabs, active: vm.tab)
         boardBar.show(vm.board)
-        list.show(vm.rows, from: vm.rowsFrom, count: vm.rowCount, sections: vm.sectionRows, focusRow: vm.focusRow)
+        drawnDrag = vm.drag
+        list.reorder = vm.drag.reorder
+        list.show(vm.rows, from: vm.rowsFrom, count: vm.rowCount, sections: vm.sectionRows, focusRow: vm.focusRow,
+                  compact: vm.compact)
         empty.isHidden = vm.empty == nil
         empty.stringValue = vm.empty.map { "\($0.title)\n\($0.text)" } ?? ""
-        status.stringValue = vm.status
+        // An empty line keeps its height (a space): the list above it never grows or shrinks for a tip.
+        status.stringValue = vm.status.isEmpty ? " " : vm.status
         status.textColor = vm.flash ? .secondaryLabelColor : .tertiaryLabelColor
         let actions = "\(vm.actionsKeys)  \(vm.actionsLabel)"
         if actions != drawnActions {
@@ -356,9 +384,9 @@ final class Palette: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSTextView
     }
 
     private func underline(_ button: NSButton) {
-        let bar = NSView()
+        let bar = AccentBar()
         bar.wantsLayer = true
-        bar.layer?.backgroundColor = Style.accent.cgColor
+        bar.viewDidChangeEffectiveAppearance()
         bar.layer?.cornerRadius = 1
         bar.translatesAutoresizingMaskIntoConstraints = false
         button.addSubview(bar)
@@ -480,6 +508,22 @@ final class Palette: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSTextView
         case 117: return "Delete"
         default: return event.charactersIgnoringModifiers ?? ""
         }
+    }
+}
+
+/// The palette's blurred background, its border drawn again when the appearance changes.
+final class PaletteBackground: NSVisualEffectView {
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        layer?.borderColor = layerColor(Style.line)
+    }
+}
+
+/// The accent line under the tab shown, drawn again when the appearance changes.
+final class AccentBar: NSView {
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        layer?.backgroundColor = layerColor(Style.accent)
     }
 }
 

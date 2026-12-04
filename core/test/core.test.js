@@ -169,6 +169,15 @@ test('editItem replaces the text and drops the formatting', () => {
     assert.equal(state.items[0].text, 'old');
 });
 
+test('editItem keeps where and when the copy was made (TASK-18)', () => {
+    const app = {name: 'Mail', bundle: 'com.apple.mail'};
+    const source = {title: 'Invoice', url: 'https://mail.example/1'};
+    const origins = [{copiedAt: 0, app}];
+    const state = {...M.emptyState(), items: [{id: 'a', kind: 'text', text: 'old', hash: 'h1', createdAt: 5, app, source, origins, uses: 2}]};
+    const edited = M.editItem(state, 'a', 'new', 'h2').items[0];
+    assert.deepEqual([edited.app, edited.source, edited.origins, edited.createdAt, edited.uses], [app, source, origins, 5, 2]);
+});
+
 test('adoptKept: kept copies become favourites, once, and the history row is no longer kept', () => {
     let s = M.addItem(M.emptyState(), item('addr', {text: '12 rue des Lilas', starred: true}), 10);
     s = M.addItem(s, item('other'), 10);

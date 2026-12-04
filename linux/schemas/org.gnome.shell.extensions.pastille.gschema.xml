@@ -3,9 +3,44 @@
 <schemalist>
   <schema id="org.gnome.shell.extensions.pastille" path="/org/gnome/shell/extensions/pastille/">
     <key name="open-shortcut" type="as">
-      <default><![CDATA[['<Control>p']]]></default>
+      <default><![CDATA[['<Super>v']]]></default>
       <summary>Opens the palette</summary>
-      <description>Written by Pastille from its own settings (settings.json), where the palette changes it.</description>
+      <description>Written by Pastille from its own settings (settings.json); the palette and the Extensions app change it.</description>
+    </key>
+    <key name="freed-message-tray-key" type="b">
+      <default>false</default>
+      <summary>Super+V was taken from the notification list for Pastille</summary>
+      <description>Given back to it when Pastille opens with another shortcut, or is uninstalled.</description>
+    </key>
+    <!-- The settings the Extensions app shows (linux/lib/prefs-keys.js): written by Pastille from
+         settings.json, and given back to the palette when the Extensions app changes them. -->
+    <key name="clean-links" type="b">
+      <default>true</default>
+      <summary>Remove tracking from links when pasting</summary>
+    </key>
+    <key name="rejoin-pdf" type="b">
+      <default>true</default>
+      <summary>Rejoin text copied from PDFs</summary>
+    </key>
+    <key name="tidy-ai" type="b">
+      <default>true</default>
+      <summary>Paste AI answers without courtesies or Markdown marks</summary>
+    </key>
+    <key name="hide-secrets" type="b">
+      <default>true</default>
+      <summary>Hide keys, tokens and card numbers; forget one-time codes</summary>
+    </key>
+    <key name="tips" type="b">
+      <default>true</default>
+      <summary>Give a tip in the status line when one applies</summary>
+    </key>
+    <key name="compact" type="b">
+      <default>false</default>
+      <summary>Compact list</summary>
+    </key>
+    <key name="keep-days" type="i">
+      <default>0</default>
+      <summary>How many days copies are kept (0: until deleted; else 1, 7, 30 or 90)</summary>
     </key>
   </schema>
 </schemalist>

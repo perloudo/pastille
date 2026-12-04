@@ -41,6 +41,8 @@ const answers = {
     paste: () => null,
     hide_window: () => null,
     tray_state: () => null,
+    save_settings: args => Object.assign(settings, args.settings),
+    report_open: () => null,
 };
 let redraws = 0;
 const logs = [];
@@ -181,7 +183,100 @@ const run = async () => {
     check('a Space typed in a search is a space', host.key({...press, key: ' '}, where) === false && JSON.parse(host.view()).overlay === null);
     host.setQuery('');
 
+    host.emit('opened', JSON.stringify({at: Date.now()}));
+    await wait(100);
+    check('the tip given is not written while the palette opens', !settings.tipsSeen?.length);
     await wait(1100);
+    const firstTip = JSON.parse(host.view()).status;
+    check('the first opening gives the tip that names Ctrl+K', firstTip.startsWith('Tip') && firstTip.includes('Ctrl+K'), firstTip);
+    check('and remembers it was given', settings.tipsSeen?.join() === 'tip.actions', JSON.stringify(settings.tipsSeen));
+    host.emit('opened', JSON.stringify({at: Date.now()}));
+    await wait(1200);
+    const secondTip = JSON.parse(host.view()).status;
+    check('the next opening gives another tip that applies, never the same one', secondTip !== firstTip &&
+        settings.tipsSeen?.length === 2, `${secondTip} ${JSON.stringify(settings.tipsSeen)}`);
+    settings.tips = false;
+    host.emit('settings-changed', '');
+    await wait(50);
+    host.emit('opened', JSON.stringify({at: Date.now()}));
+    await wait(100);
+    check('with tips turned off, the status line gives none', JSON.parse(host.view()).status === '' && settings.tipsSeen.length === 2,
+        JSON.parse(host.view()).status);
+
+    check('the palette is not compact by default', JSON.parse(host.view()).compact === false);
+    settings.compact = true;
+    host.emit('settings-changed', '');
+    await wait(50);
+    check('compact mode is in the view the palette draws', JSON.parse(host.view()).compact === true);
+    settings.compact = false;
+    host.emit('settings-changed', '');
+    await wait(50);
+
+    // Dragged: a copy dropped on a board is pinned there, and a board's copies reorder (TASK-16).
+    const titles = () => JSON.parse(host.view()).rows.filter(r => r.type === 'item').map(r => r.title);
+    const history = titles();
+    for (const index of [0, 1, 2]) host.pinToBoard(index, 'favoris');
+    host.setTab('boards');
+    host.setBoard('favoris');
+    await wait(20);
+    check('copies dropped on a board are pinned there', titles().join('|') === history.slice(0, 3).join('|'), titles().join('|'));
+    host.moveInBoard(2, 0);
+    await wait(20);
+    const moved = [history[2], history[0], history[1]].join('|');
+    check('a copy dragged in a board goes where it was dropped', titles().join('|') === moved, titles().join('|'));
+    host.key({...press, key: 'z', meta: true}, where);
+    await wait(20);
+    check('Ctrl+Z puts it back', titles().join('|') === history.slice(0, 3).join('|'), titles().join('|'));
+    check('and says what it undid', JSON.parse(host.view()).status.includes('move'), JSON.parse(host.view()).status);
+    host.setTab('history');
+    await wait(20);
+    // What a drag needs: the boards to drop on, whether the list reorders, what a copy carries out (TASK-16).
+    const drag = JSON.parse(host.view()).drag;
+    check('a drag can drop on any board that holds copies', drag?.boards.some(b => b.id === 'favoris') && drag.reorder === false,
+        JSON.stringify(drag));
+    host.setTab('boards');
+    await wait(20);
+    check('a board shown whole reorders by dragging', JSON.parse(host.view()).drag.reorder === true);
+    host.setQuery('a');
+    await wait(20);
+    check('not in a search, where the places are not the board\'s', JSON.parse(host.view()).drag.reorder === false);
+    host.setQuery('');
+    host.setTab('history');
+    await wait(20);
+    const carried = JSON.parse(host.dragContent(0) ?? 'null');
+    check('a copy dragged out carries its content, as a paste would', carried?.text === history[0] ||
+        carried?.text?.includes(history[0].slice(0, 10)), JSON.stringify(carried));
+    check('nothing for a row that is not there', host.dragContent(999) === null);
+
+    const bold = JSON.parse(host.view()).rows.find(r => r.type === 'item' && r.title === 'Bold words');
+    host.hover(bold.index);
+    host.key({...press, key: 'e', meta: true}, where);
+    host.setOverlayQuery('Bold words, edited');
+    check('Ctrl+Z in the editor takes back the typing, not a gesture on the history',
+        host.key({...press, key: 'z', meta: true}, where) === true && JSON.parse(host.view()).overlay?.text === 'Bold words');
+    host.key({...press, key: 'z', meta: true, shift: true}, where);
+    check('Ctrl+Shift+Z types it again', JSON.parse(host.view()).overlay?.text === 'Bold words, edited');
+    host.key({...press, key: 'Escape'}, where);
+    check('Escape leaves the editor and says the edit is kept', JSON.parse(host.view()).overlay === null &&
+        JSON.parse(host.view()).status.includes('kept'), JSON.parse(host.view()).status);
+    host.key({...press, key: 'e', meta: true}, where);
+    check('Ctrl+E on the same copy brings the edit back', JSON.parse(host.view()).overlay?.text === 'Bold words, edited');
+    host.key({...press, key: 'z', meta: true}, where);
+    check('and Ctrl+Z from there goes back to the copy as it was', JSON.parse(host.view()).overlay?.text === 'Bold words');
+    host.key({...press, key: 'Escape'}, where);
+    check('the history was not touched', JSON.parse(host.view()).rows.some(r => r.type === 'item' && r.title === 'Bold words'));
+
+    host.key({...press, key: '3', meta: true, alt: true}, where);
+    let filtered = JSON.parse(host.view());
+    check('Ctrl+Alt+3 keeps only the links, shown as a pastille',
+        filtered.chips.map(c => c.token).join() === 'type:link' &&
+        filtered.rows.filter(r => r.type === 'item').every(r => r.title.includes('example.org')), JSON.stringify(filtered.chips));
+    host.key({...press, key: '3', meta: true, alt: true}, where);
+    filtered = JSON.parse(host.view());
+    check('Ctrl+Alt+3 again shows every type', filtered.chips.length === 0 && filtered.query === '', JSON.stringify(filtered.chips));
+
+    // Long enough for the history to be saved and the last confirmation to leave the status line.
+    await wait(1900);
     check('the history was saved', saved.includes('third copy'));
     check('at rest, nothing wakes the palette more than once a minute (CPU at rest, benchmarks/budgets.json)',
         [...pending.values()].every(ms => ms >= 60_000), JSON.stringify([...pending.values()]));

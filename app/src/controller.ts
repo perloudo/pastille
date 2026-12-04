@@ -2,21 +2,24 @@
 // The palette's state and every operation on it; the keyboard, ⌘K and the mouse all come here.
 
 import {invoke} from './native';
+import {toggleKind} from '@pastille/core/query';
 import {prepareSearch} from '@pastille/core/search';
 import {needsWarning} from '@pastille/core/shield';
 
+import {editHistory, redoEdit, typed, undoEdit, type EditHistory} from './edits';
 import {flatten, historySections, itemsOf, plainSection, type Entry, type Section} from './entries';
-import {TIPS, plural, words, type Words} from './i18n';
-import type {Command, Overlay} from './keys';
+import {plural, words, type Words} from './i18n';
+import type {Command, Overlay, QuickFilter} from './keys';
 import {MOD} from './platform';
 import {PasteQueue, queueLabel} from './queue';
 import {NO_MARKS, extend, keepShown, queueOrder, selectAll, toggle, type Marks} from './selection';
 import {allowApp, excludeApp, isPaused, normalizeSettings, pauseEnd, type Pause} from './settings';
 import {Store} from './store';
 import {locksNow} from './lock';
+import {nextTip, seeing, type TipId} from './tips';
 import {TUTORIALS} from './tutorials';
 import type {Gesture} from './undo';
-import type {Item, Settings, SourceApp, Tab} from './types';
+import type {Item, PasteContent, Settings, SourceApp, Tab} from './types';
 
 /** The modifier of every shortcut, as the palette writes it. */
 export {MOD};
@@ -30,6 +33,8 @@ const PREPARE_SLICE_MS = 8;
 /** A letter found almost everywhere, and a word found nowhere but one typo away from many. */
 const WARM_UP_QUERIES = ['e', 'qwxyzk'];
 const ACCESS_POLL_MS = 1000;
+/** How long after an opening the tip it gave is written down. */
+const TIP_SAVE_MS = 1000;
 
 export interface ViewState {
     tab: Tab;
@@ -52,7 +57,8 @@ export interface ViewState {
     /** The tutorial shown by ⌘K « Help », by id. */
     tutorial: string | null;
     flash: string | null;
-    tip: number;
+    /** The tip given at this opening, if one applies and was never given (tips.ts). */
+    tip: TipId | null;
     ignored: {day: string, secret: number, excluded: number};
     openTimes: number[];
     /** The shortcut that opens the palette. */
@@ -73,7 +79,7 @@ export class Palette {
     v: ViewState = {
         tab: 'history', query: '', focus: 0, marks: NO_MARKS,
         overlay: null, overlayQuery: '', overlayIndex: 0, subject: null, pendingOriginal: false, risks: [], boardOnly: false, boardGoto: false, tutorial: null,
-        flash: null, tip: Date.now() % TIPS.length, ignored: {day: today(), secret: 0, excluded: 0},
+        flash: null, tip: null, ignored: {day: today(), secret: 0, excluded: 0},
         openTimes: [], shortcut: '', ocrEngine: 'vision', locked: false,
     };
     sections: Section[] = [];
@@ -85,9 +91,14 @@ export class Palette {
     private flashTimer = 0;
     private prepareTimer = 0;
     private accessTimer = 0;
+    /** ⌘Z and ⇧⌘Z in the editor. */
+    private edits: EditHistory = editHistory('');
+    /** What was typed in the editor and left unsaved, kept for the next ⌘E on the same copy. */
+    private draft: {id: string, text: string} | null = null;
     /** The paste a risk card holds back until the person confirms it. */
     private heldPaste: (() => Promise<void>) | null = null;
     private pauseTimer = 0;
+    private tipTimer = 0;
     /** The app the copies pasted one by one were checked against when the queue started. */
     private queueTarget: string | undefined;
     /** When the palette was last used; null before its first use since Pastille started. */
@@ -153,6 +164,7 @@ export class Palette {
     }
 
     reset(): void {
+        this.keepDraft();
         Object.assign(this.v, {focus: 0, marks: NO_MARKS, overlay: null, overlayQuery: '', subject: null});
     }
 
@@ -228,7 +240,8 @@ export class Palette {
         this.reset();
         Object.assign(this.v, {tab: 'history', query: ''});
         this.checkLock();
-        this.v.tip += 1;
+        this.v.tip = this.chooseTip();
+        if (this.v.tip) this.rememberTip(this.v.tip);
         this.redraw();
         this.prepareSearch();
         requestAnimationFrame(() => {
@@ -239,6 +252,29 @@ export class Palette {
             if (ms > SLOW_OPEN_MS)
                 invoke('report_open', {ms}).catch(e => console.error('pastille: report', e));
         });
+    }
+
+    /** The tip for this opening: none when tips are off, the palette is locked, or every tip that applies was given. */
+    private chooseTip(): TipId | null {
+        if (!this.settings.tips || this.v.locked) return null;
+        const {items} = this.store.state;
+        const {store} = this;
+        // The favourites are gathered only if a rule asks for them.
+        return nextTip(this.settings.tipsSeen, {top: items[0], historySize: items.length, get favouriteHashes() { return store.favouriteHashes; }});
+    }
+
+    /**
+     * The tip given is known as given at once, and written to disk a moment later, once: the opening
+     * waits for no file, and openings in a row write once.
+     */
+    private rememberTip(tip: TipId): void {
+        this.settings = {...this.settings, tipsSeen: seeing(this.settings.tipsSeen, tip)};
+        clearTimeout(this.tipTimer);
+        this.tipTimer = window.setTimeout(() => {
+            // The settings may have been read again from disk meanwhile: the tip goes in again.
+            this.settings = {...this.settings, tipsSeen: seeing(this.settings.tipsSeen, tip)};
+            invoke('save_settings', {settings: this.settings}).catch(e => console.error('pastille: tip not remembered', e));
+        }, TIP_SAVE_MS);
     }
 
     showSearch(q: string): void {
@@ -300,11 +336,44 @@ export class Palette {
         this.redraw();
     }
 
+    /** ⌥⌘1 to ⌥⌘4, or ⌘K: the list keeps only this type of copy, shown as a pastille; again, every type. */
+    filter(type: QuickFilter): void {
+        this.setQuery(toggleKind(this.v.query, type));
+    }
+
     focusAt(index: number): void {
         if (index !== this.v.focus) {
             this.v.focus = index;
             this.redraw();
         }
+    }
+
+    /** What a copy dragged out of the palette carries: what pasting it would write. */
+    dragContent(index: number): PasteContent | null {
+        const item = this.entries[index]?.item;
+        return item ? this.store.content(item, this.pasteOptions(false, undefined, item)) : null;
+    }
+
+    /** A copy dropped on a board (dragged there): pinned to it, the board shown stays. */
+    pinToBoard(index: number, boardId: string): void {
+        const item = this.entries[index]?.item;
+        const board = this.store.state.boards.find(b => b.id === boardId && typeof b.query !== 'string');
+        if (!item || !board) return;
+        this.store.pinTo(boardId, [item]);
+        this.flash(this.w('flash.pinned', {board: this.boardName(board)}));
+    }
+
+    /**
+     * A copy of the board shown dragged to the place of another (`to`, as the list counts them).
+     * Only the whole board reorders: in a search or a saved search, the places are not the board's.
+     */
+    moveInBoard(index: number, to: number): void {
+        const board = this.store.activeBoard;
+        const item = this.entries[index]?.item;
+        if (this.v.tab !== 'boards' || typeof board.query === 'string' || this.v.query.trim() || !item || !this.entries[to]) return;
+        this.store.moveInBoard(board.id, item.id, to);
+        this.v.focus = to;
+        this.redraw();
     }
 
     mark(index: number, how: 'toggle' | 'extend'): void {
@@ -327,8 +396,43 @@ export class Palette {
         // Back from a tutorial, the list of tutorials opens on the one just read.
         const back = overlay === 'help' && this.v.overlay === 'tutorial';
         const overlayIndex = back ? Math.max(0, TUTORIALS.findIndex(t => t.id === this.v.tutorial)) : 0;
-        Object.assign(this.v, {overlay, overlayIndex, subject, overlayQuery: overlay === 'edit' ? subject?.text ?? '' : ''});
+        let overlayQuery = '';
+        if (overlay === 'edit') {
+            // A draft left on this copy comes back, and ⌘Z goes back from it to the copy as it was.
+            const text = subject?.text ?? '';
+            const draft = this.draft?.id === subject?.id ? this.draft?.text : undefined;
+            this.edits = draft === undefined ? editHistory(text) : typed(editHistory(text), draft, 0);
+            overlayQuery = draft ?? text;
+        }
+        Object.assign(this.v, {overlay, overlayIndex, subject, overlayQuery});
         this.redraw();
+    }
+
+    /** Typing in the editor. */
+    editText(text: string): void {
+        this.edits = typed(this.edits, text, Date.now());
+        this.v.overlayQuery = text;
+    }
+
+    /** ⌘Z or ⇧⌘Z in the editor: the text as it was before or after a burst of typing. */
+    private stepEdit(back: boolean): void {
+        const [text, edits] = back ? undoEdit(this.edits) : redoEdit(this.edits);
+        if (text === null) return;
+        this.edits = edits;
+        this.v.overlayQuery = text;
+        this.redraw();
+    }
+
+    /** Leaving the editor without saving: what was typed is kept, and the status line says where. */
+    private keepDraft(): void {
+        const {overlay, subject, overlayQuery} = this.v;
+        if (overlay !== 'edit' || !subject) return;
+        if (overlayQuery === subject.text) {
+            if (this.draft?.id === subject.id) this.draft = null;
+            return;
+        }
+        this.draft = {id: subject.id, text: overlayQuery};
+        this.flash(this.w('flash.draftKept', {mod: MOD}));
     }
 
     /** ⌘K « Help », then a tutorial: its card, which ← leaves for the list. */
@@ -362,6 +466,7 @@ export class Palette {
     }
 
     closeOverlay(): void {
+        this.keepDraft();
         clearInterval(this.accessTimer);
         this.heldPaste = null;
         Object.assign(this.v, {overlay: null, overlayQuery: '', overlayIndex: 0, boardOnly: false, boardGoto: false});
@@ -576,6 +681,7 @@ export class Palette {
         case 'unpin': case 'pin':
             return plural(this.w, `gesture.${gesture.kind}`, gesture.n, {board: this.boardName(gesture.board)});
         case 'removeBoard': return this.w('gesture.removeBoard', {board: this.boardName(gesture.board)});
+        case 'move': return this.w('gesture.move', {board: this.boardName(gesture.board)});
         case 'edit': return this.w('gesture.edit');
         default: {
             const never: never = gesture;
@@ -618,6 +724,8 @@ export class Palette {
         const item = this.v.subject;
         if (!item) return;
         const edited = await this.store.edit(item, text);
+        this.draft = null;
+        this.v.overlay = null;
         this.closeOverlay();
         await this.paste(edited);
     }
@@ -685,6 +793,9 @@ export class Palette {
             break;
         }
         case 'board': this.stepBoard(c.step); break;
+        case 'filter': this.filter(c.type); break;
+        case 'editUndo': this.stepEdit(true); break;
+        case 'editRedo': this.stepEdit(false); break;
         }
     }
 }

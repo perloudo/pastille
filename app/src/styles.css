@@ -101,6 +101,12 @@ input:focus-visible, textarea:focus-visible { outline: none; }
 .fav { flex: none; display: flex; color: var(--faint); opacity: .7; }
 .fav svg { fill: currentColor; stroke: none; }
 .row.focused .fav { color: var(--muted); }
+/* Compact mode (settings.compact): a lower row, the title alone. */
+.list.compact .section { padding: 6px 10px 3px; }
+.list.compact .row { min-height: 30px; padding-block: 3px; }
+.list.compact .glyph { width: 20px; height: 20px; }
+.list.compact .glyph.swatch { width: 16px; height: 16px; margin: 2px; }
+.list.compact .detail { display: none; }
 
 .empty { text-align: center; padding: 48px 28px; color: var(--muted); }
 .empty strong { display: block; color: var(--fg); font-weight: 600; margin-bottom: 4px; }

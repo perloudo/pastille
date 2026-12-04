@@ -281,13 +281,16 @@ for _ in $(seq 30); do [[ -s "$OUT" ]] && break; sleep 0.1; done
 if [[ "$(cat "$OUT" 2>/dev/null)" == x ]]; then ok 'keys typed reach the app'; else fail 'typed keys do not reach the app' "'$(cat "$OUT" 2>/dev/null)'"; fi
 press BackSpace
 sleep 0.3
-# Ctrl+P, typed on the keyboard, opens the palette.
-P_KEYCODE=33  # the P key: evdev 25, plus 8
-if [[ "$(ev "global.display.get_keybinding_action($P_KEYCODE, imports.gi.Clutter.ModifierType.CONTROL_MASK) === $STATE._shortcutAction")" == true ]]
-then ok "Ctrl+P is Pastille's shortcut"; else fail "Ctrl+P is not bound to Pastille"; fi
-press Control_L p || fail 'keys not pressed'
+# Super+V, typed on the keyboard, opens the palette, and not GNOME's notification list, which
+# keeps Super+M (TASK-23: Ctrl+P took Print from every app).
+V_KEYCODE=55  # the V key: evdev 47, plus 8
+if [[ "$(ev "[imports.gi.Clutter.ModifierType.MOD4_MASK, imports.gi.Clutter.ModifierType.SUPER_MASK].some(m => global.display.get_keybinding_action($V_KEYCODE, m) === $STATE._shortcutAction)")" == true ]]
+then ok "Super+V is Pastille's shortcut"; else fail "Super+V is not bound to Pastille" "$(ev "[imports.gi.Clutter.ModifierType.MOD4_MASK, imports.gi.Clutter.ModifierType.SUPER_MASK].map(m => global.display.get_keybinding_action($V_KEYCODE, m)).join() + ' ours ' + $STATE._shortcutAction" || true)"; fi
+press Super_L v || fail 'keys not pressed'
 if until_true "$STATE._palette.isOpen && $STATE._palette.visible" 30; then ok 'the palette opens'
 else fail 'the palette did not open'; grep 'pastille:' "$LOG" | tail -5; fi
+if [[ "$(ev "Main.panel.statusArea.dateMenu.menu.isOpen")" == false ]]; then ok 'and the notification list stays closed'
+else fail 'Super+V opened the notification list too'; fi
 ROWS="$STATE._palette._list._canvas.get_children().filter(c => c instanceof imports.gi.St.Button)"
 if until_true "$ROWS.length > 0" 30; then ok 'the palette draws its rows'; shot rows
 else fail 'no row drawn' "$(ev "$STATE._palette._list._rows.length + ''")"; fi
@@ -295,6 +298,58 @@ else fail 'no row drawn' "$(ev "$STATE._palette._list._rows.length + ''")"; fi
 if until_true "(() => { const list = $STATE._palette._list; const row = $ROWS[0]; const title = row.get_child().get_children()[1].get_children()[0]; return row.width >= list.width - 24 && title.width > 40 && title.text.length > 0; })()" 30
 then ok 'a row spans the list and its title shows'
 else fail 'rows are drawn too narrow' "$(ev "(() => { const list = $STATE._palette._list; const row = $ROWS[0]; return [list.width, row.width, row.get_child().get_children()[1].width].join(' '); })()" || true)"; fi
+
+# The system's style and High Contrast are followed as they change, with no restart (TASK-23).
+BG="$STATE._palette.get_theme_node().get_background_color()"
+if until_true "$BG.red < 64" 20; then ok 'the palette is dark in a dark session'
+else fail 'the palette is not dark' "$(ev "$BG.red" || true)"; fi
+gsettings set org.gnome.desktop.interface color-scheme prefer-light
+if until_true "$BG.red > 200" 30; then ok 'the palette turns light with the system'; shot light
+else fail 'the palette did not follow the light style' "$(ev "$BG.red" || true)"; fi
+gsettings reset org.gnome.desktop.interface color-scheme
+until_true "$BG.red < 64" 30 || fail 'the palette did not turn dark again'
+gsettings set org.gnome.desktop.a11y.interface high-contrast true
+if until_true "$STATE._palette.has_style_class_name('high-contrast') && $STATE._palette.get_theme_node().get_border_width(imports.gi.St.Side.TOP) === 2" 30
+then ok 'High Contrast draws the palette with full lines'; shot high-contrast
+else fail 'High Contrast is not followed'; fi
+gsettings reset org.gnome.desktop.a11y.interface high-contrast
+until_true "!$STATE._palette.has_style_class_name('high-contrast')" 30 || fail 'High Contrast stayed on'
+
+# Compact mode: lower rows, the title alone and as wide, a third more rows in sight (TASK-22).
+TITLE="$ROWS[0].get_child().get_children()[1].get_children()[0]"
+LOOK="JSON.stringify([$ROWS[0].height, $TITLE.width, $TITLE.clutter_text.get_layout().is_ellipsized(), $STATE._palette._list._geometry.rowHeight, $STATE._palette._list.height])"
+ev "globalThis.__pastilleNormal = $LOOK; true" >/dev/null
+ev "$STATE._host.saveSettings(JSON.stringify({...$STATE._backend.settings, compact: true})); true" >/dev/null
+if until_true "$ROWS[0].height === 30 && $ROWS[0].has_style_class_name('compact')" 30; then
+    shot compact
+    # [row height, title width, title cut, geometry row height, list height], normal then compact.
+    SAME="(() => { const n = JSON.parse(globalThis.__pastilleNormal), c = JSON.parse($LOOK); const inSight = l => Math.floor(l[4] / l[3]); return c[1] >= n[1] - 1 && c[2] === n[2] && inSight(c) >= 1.3 * inSight(n); })()"
+    if [[ "$(ev "$SAME")" == true ]]; then ok 'compact mode shows a third more rows, titles as wide'
+    else fail 'compact rows do not show more, or cut their titles' "$(ev "globalThis.__pastilleNormal + ' ' + $LOOK" || true)"; fi
+else fail 'compact mode is not drawn' "$(ev "$LOOK" || true)"; fi
+ev "$STATE._host.saveSettings(JSON.stringify({...$STATE._backend.settings, compact: false})); true" >/dev/null
+until_true "$ROWS[0].height === 40" 30 || fail 'compact mode stayed on'
+
+# GNOME's Extensions app shows Pastille's settings (prefs.js): the shell writes them as GSettings
+# keys, and a change made there reaches the palette, which keeps it (TASK-23).
+EXT="$XDG_DATA_HOME/gnome-shell/extensions/$UUID"
+held() { gsettings --schemadir "$EXT/schemas" get org.gnome.shell.extensions.pastille "$1"; }
+ev "$STATE._host.saveSettings(JSON.stringify({...$STATE._backend.settings, compact: true})); true" >/dev/null
+for _ in $(seq 30); do [[ "$(held compact)" == true ]] && break; sleep 0.1; done
+if [[ "$(held compact)" == true && "$(held keep-days)" == 0 ]]; then ok "the palette's settings are written for the Extensions app"
+else fail 'the settings are not written as GSettings keys' "compact $(held compact), keep-days $(held keep-days)"; fi
+ev "$STATE._host.saveSettings(JSON.stringify({...$STATE._backend.settings, compact: false})); true" >/dev/null
+for _ in $(seq 30); do [[ "$(held compact)" == false ]] && break; sleep 0.1; done
+if WAYLAND_DISPLAY="$DISPLAY_NAME" GDK_BACKEND=wayland GI_TYPELIB_PATH=/usr/lib/gnome-shell/girepository-1.0 \
+    LD_LIBRARY_PATH=/usr/lib/gnome-shell GSETTINGS_SCHEMA_DIR="$EXT/schemas" gjs -m linux/test/prefs.test.js "$EXT" 2>"$ROOT/prefs.log"
+then :; else fail 'the Extensions app page' "$(tail -5 "$ROOT/prefs.log")"; fi
+if until_true "(() => { const s = $STATE._backend.settings; return s.compact === true && s.keepDays === 30 && s.openShortcut === 'Ctrl+Space' && JSON.parse($STATE._host.view()).compact === true; })()" 30
+then ok 'a change made in the Extensions app reaches the palette, which keeps it'
+else fail 'the Extensions app does not reach the palette' "$(ev "JSON.stringify($STATE._backend.settings)" || true)"; fi
+ev "$STATE._host.saveSettings(JSON.stringify({...$STATE._backend.settings, compact: false, keepDays: 0, openShortcut: 'Super+V'})); true" >/dev/null
+until_true "$STATE._backend.settings.openShortcut === 'Super+V' && !$STATE._backend.settings.compact" 30 || fail 'the settings were not put back'
+if [[ "$(held open-shortcut)" == "['<Super>v']" ]] && until_true "global.display.get_keybinding_action($V_KEYCODE, imports.gi.Clutter.ModifierType.MOD4_MASK) === $STATE._shortcutAction" 30
+then ok "and back to Super+V, Pastille's again"; else fail 'the shortcut was not put back' "$(held open-shortcut)"; fi
 
 # Drawn again, the palette keeps its widgets: no row, tab or filter is made anew.
 WIDGETS="[...$ROWS, ...$STATE._palette._tabs.get_children(), ...$STATE._palette._chips.get_children()]"
@@ -323,7 +378,7 @@ done
 press Control_L a; press BackSpace
 for _ in $(seq 20); do [[ ! -s "$OUT" ]] && break; sleep 0.1; done
 QUEUE_LABEL="$STATE._indicator._queue"
-press Control_L p
+press Super_L v
 until_true "$STATE._palette.isOpen && $STATE._palette.visible" 30 || fail 'the palette did not open for the queue'
 press Shift_L Down; press Shift_L Down
 press Shift_L Return
@@ -349,6 +404,75 @@ for _ in $(seq 50); do [[ "$(cat "$OUT" 2>/dev/null)" == $'Martin\nLea\nlea@exam
 if [[ "$(cat "$OUT" 2>/dev/null)" == $'Martin\nLea\nlea@example.org lea@example.org' ]]; then ok "then Ctrl+V is the app's own again"
 else fail 'Ctrl+V is still taken after the queue' "'$(cat "$OUT" 2>/dev/null)'"; fi
 
+# Drag and drop with a pointer, as a person would (TASK-16): a row pastes when the button comes up,
+# not down; dragged, it shows the boards to drop it on; in a board, rows reorder, and Ctrl+Z undoes.
+ev "(() => { const C = imports.gi.Clutter; globalThis.__pastillePointer ??= C.get_default_backend().get_default_seat().create_virtual_device(C.InputDeviceType.POINTER_DEVICE); return true; })()" >/dev/null
+pointer_to() { ev "(() => { globalThis.__pastillePointer.notify_absolute_motion(GLib.get_monotonic_time(), $1, $2); return true; })()" >/dev/null || true; sleep 0.12; }
+pointer_button() { ev "(() => { globalThis.__pastillePointer.notify_button(GLib.get_monotonic_time(), imports.gi.Clutter.BUTTON_PRIMARY, imports.gi.Clutter.ButtonState.$1); return true; })()" >/dev/null || true; sleep 0.2; }
+# The centre of the row of copy `index`, on the stage: "x y", or "none".
+cell_center() { ev "(() => { const c = $STATE._palette._list._cells.find(c => c.actor.visible && c.row?.type === 'item' && c.row.index === $1); if (!c) return 'none'; const [x, y] = c.actor.get_transformed_position(); return [Math.round(x + c.actor.width / 2), Math.round(y + c.actor.height / 2)].join(' '); })()" | tr -d "'\""; }
+TITLES="JSON.parse($STATE._host.view()).rows.filter(r => r.type === 'item').map(r => r.title)"
+# Three copies to drag, made with the palette closed (a copy made while it shows is its own).
+ev "$STATE._palette.close(); true" >/dev/null
+for t in 'drag one' 'drag two' 'drag three'; do
+    ev "global.display.get_selection().set_owner(Meta.SelectionType.SELECTION_CLIPBOARD, Meta.SelectionSourceMemory.new('text/plain;charset=utf-8', new GLib.Bytes(new TextEncoder().encode('$t')))); true" >/dev/null
+    until_true "JSON.parse($STATE._host.view()).rows.some(r => r.title === '$t')" 30 || fail "the copy $t was not recorded"
+done
+press Super_L v
+until_true "$STATE._palette.isOpen" 30 || fail 'the palette did not reopen'
+ev "$STATE._host.setTab('history'); true" >/dev/null
+until_true "$ROWS.filter(r => r.visible).length >= 3" 30 || fail 'not enough rows to drag'
+read -r X Y <<< "$(cell_center 0)"
+pointer_to "$X" "$Y"
+pointer_button PRESSED
+if [[ "$(ev "$STATE._palette.isOpen")" == true ]]; then ok 'a row pressed does not paste yet'
+else fail 'a row pasted on the button going down'; fi
+pointer_button RELEASED
+if until_true "!$STATE._palette.isOpen" 30; then ok 'it pastes when the button comes up'
+else fail 'a click did not paste'; fi
+# The paste lands in the app before the palette opens again.
+for _ in $(seq 50); do [[ "$(cat "$OUT" 2>/dev/null)" == *'drag three' ]] && break; sleep 0.1; done
+sleep 0.5
+press Super_L v
+until_true "$STATE._palette.isOpen && $ROWS.filter(r => r.visible).length >= 3" 30 || fail 'the palette did not reopen'
+
+ev "globalThis.__pastilleDragged = $TITLES[1]; true" >/dev/null
+read -r X Y <<< "$(cell_center 1)"
+[[ "$X" =~ ^[0-9]+$ ]] || { fail 'the second row is not in sight'; X=0 Y=0; }
+pointer_to "$X" "$Y"
+pointer_button PRESSED
+for step in 4 8 12 16 24; do pointer_to "$X" $((Y + step)); done
+if until_true "$STATE._palette._dropBar.visible && $STATE._palette._dropBar.get_children().length > 0" 20; then
+    ok 'dragging a copy shows the boards to drop it on'; shot drag
+else fail 'no boards to drop on' "$(ev "$STATE._palette._dropBar?.visible + ''" || true)"; fi
+read -r BX BY <<< "$(ev "(() => { const b = $STATE._palette._dropBar.get_children().find(c => c._pastilleBoard === 'favoris'); if (!b) return '0 0'; const [x, y] = b.get_transformed_position(); return [Math.round(x + b.width / 2), Math.round(y + b.height / 2)].join(' '); })()" | tr -d "'\"")"
+for step in 1 2 3; do pointer_to $((X + (BX - X) * step / 3)) $(((Y + 24) + (BY - Y - 24) * step / 3)); done
+pointer_button RELEASED
+ev "$STATE._host.setTab('boards'); $STATE._host.setBoard('favoris'); true" >/dev/null
+if until_true "$TITLES.includes(globalThis.__pastilleDragged) && $STATE._palette.isOpen && !$STATE._palette._dropBar.visible" 30
+then ok 'a copy dropped on a board is pinned there, and the palette stays open'
+else fail 'the drop did not pin the copy' "$(ev "JSON.stringify($TITLES)" || true)"; fi
+
+# Reordered in the board: the last copy dragged onto the first one's place, then Ctrl+Z.
+ev "$STATE._host.setTab('history'); [0, 1, 2].forEach(i => $STATE._host.pinToBoard(i, 'favoris')); $STATE._host.setTab('boards'); $STATE._host.setBoard('favoris'); true" >/dev/null
+sleep 0.3
+ev "globalThis.__pastilleBefore = $TITLES; true" >/dev/null
+last="$(ev "$TITLES.length - 1" | tr -d "'\"")"
+read -r X Y <<< "$(cell_center "$last")"
+read -r TX TY <<< "$(cell_center 0)"
+if [[ "$X" == none || "$TX" == none ]]; then fail 'the board rows are not in sight' "$(ev "JSON.stringify($TITLES)" || true)"; else
+    pointer_to "$X" "$Y"
+    pointer_button PRESSED
+    for step in 1 2 3 4 5 6; do pointer_to "$X" $((Y + (TY - Y) * step / 6)); done
+    pointer_button RELEASED
+    if until_true "$TITLES[0] === globalThis.__pastilleBefore.at(-1)" 30; then ok 'a copy dragged in its board goes where it was dropped'
+    else fail 'the board was not reordered' "$(ev "JSON.stringify([globalThis.__pastilleBefore, $TITLES])" || true)"; fi
+    press Control_L z
+    if until_true "JSON.stringify($TITLES) === JSON.stringify(globalThis.__pastilleBefore)" 30; then ok 'and Ctrl+Z puts it back'
+    else fail 'Ctrl+Z did not undo the move' "$(ev "JSON.stringify($TITLES)" || true)"; fi
+fi
+ev "$STATE._host.setTab('history'); $STATE._palette.close(); true" >/dev/null
+
 # The history is sealed on disk.
 sleep 1.5
 state="$XDG_DATA_HOME/io.github.perloudo.pastille/state.json"
@@ -356,16 +480,23 @@ if [[ -f "$state" ]] && head -c 10 "$state" | grep -q PASTILLE1 && ! grep -q 'he
 else fail 'the history is not sealed' "$(head -c 40 "$state" 2>/dev/null)"; fi
 
 # The extension stops cleanly and starts again with the same history.
+# Disabled (from the Extensions app, or by the lock screen), it gives Super+V back to GNOME's
+# notification list; enabled again, it takes it again (TASK-23).
+TRAY="new imports.gi.Gio.Settings({schema_id: 'org.gnome.shell.keybindings'}).get_strv('toggle-message-tray')"
 ev "Main.extensionManager.disableExtension('$UUID'); true" >/dev/null
+if until_true "$TRAY.includes('<Super>v')" 30; then ok 'disabled, it gives Super+V back to the notification list'
+else fail 'disabled, it kept Super+V from the notification list' "$(ev "$TRAY.join()" || true)"; fi
 sleep 0.5
 ev "Main.extensionManager.enableExtension('$UUID'); true" >/dev/null
 if until_true "Boolean($STATE?._host) && JSON.parse($STATE._host.view()).rows.some(r => r.title === 'hello from a copy')" 100; then
     ok 'disabled then enabled, it finds its history again'
 else fail 'the history did not come back after a restart'; fi
+if until_true "!$TRAY.includes('<Super>v') && global.display.get_keybinding_action($V_KEYCODE, imports.gi.Clutter.ModifierType.MOD4_MASK) === $STATE._shortcutAction" 30
+then ok 'enabled again, Super+V is Pastille'"'"'s again'; else fail 'enabled again, Super+V is not Pastille'"'"'s' "$(ev "$TRAY.join()" || true)"; fi
 
 # The palette's views, driven by the keyboard as a person would (the palette holds the keyboard
 # while it is open, so typed keys reach it).
-press Control_L p
+press Super_L v
 until_true "$STATE._palette.isOpen" 20 || fail 'the palette did not reopen'
 VIEW="JSON.parse($STATE._host.view())"
 press h; press e; press l
@@ -409,7 +540,7 @@ until_true "!$STATE._palette.isOpen" 20 && ok 'Escape closes the palette' || fai
 HELD="(() => { const list = $STATE._palette._list; return list._rows.size + list._canvas.get_n_children() - 2 + $STATE._palette._overlay.get_n_children(); })()"
 if until_true "$HELD === 0" 80; then ok 'a closed palette holds no row'
 else fail 'a closed palette still holds its rows' "$(ev "$HELD + ''" || true)"; fi
-press Control_L p
+press Super_L v
 if until_true "$STATE._palette.isOpen && $ROWS.length > 0" 30; then ok 'its rows come back when it reopens'
 else fail 'no row after reopening'; fi
 press Escape
@@ -439,7 +570,7 @@ if [[ "$screen_type" == 6 && "$kept" =~ ^\[([0-9]+),2\]$ && "${BASH_REMATCH[1]}"
 then ok 'a screenshot is kept without its alpha channel, smaller'
 else fail 'the screenshot kept its alpha channel' "$kept"; fi
 
-press Control_L p
+press Super_L v
 until_true "$STATE._palette.isOpen" 20 || fail 'the palette did not open'
 if until_true "$STATE._thumbnails.size > 0" 30; then ok 'its thumbnail is drawn'; else fail 'no thumbnail'; fi
 press Control_L y
@@ -452,7 +583,7 @@ press Escape
 # Code copied: the preview colours it.
 ev "global.display.get_selection().set_owner(Meta.SelectionType.SELECTION_CLIPBOARD, Meta.SelectionSourceMemory.new('text/plain;charset=utf-8', new GLib.Bytes(new TextEncoder().encode('const total = 42; return total;')))); true" >/dev/null
 until_true "$VIEW.rows.some(r => r.type === 'item' && r.kind === 'code')" 50 || fail 'the code was not recorded'
-press Control_L p
+press Super_L v
 until_true "$STATE._palette.isOpen" 20 || fail 'the palette did not open'
 press Control_L y
 if until_true "$STATE._palette._overlay.kind === 'preview' && $STATE._palette._overlay._body.get_first_child().clutter_text.use_markup && $STATE._palette._overlay._body.get_first_child().get_text().startsWith('const total')" 30
@@ -467,7 +598,7 @@ press Escape
 ev "$STATE._palette.close(); true" >/dev/null
 ev "(() => { const P = imports.gi.GdkPixbuf; const W = 5472, H = 3648; const src = P.Pixbuf.new(P.Colorspace.RGB, false, 8, W, H); for (let i = 0; i < 64; i++) src.new_subpixbuf((i % 8) * W / 8, Math.floor(i / 8) * H / 8, W / 8, H / 8).fill(((i % 8) * 32) * 0x1000000 + Math.floor(i / 8) * 32 * 0x10000 + 0x80ff); const [, png] = src.save_to_bufferv('png', [], []); global.display.get_selection().set_owner(Meta.SelectionType.SELECTION_CLIPBOARD, Meta.SelectionSourceMemory.new('image/png', new GLib.Bytes(png))); return true; })()" >/dev/null
 until_true "$VIEW.rows.filter(r => r.type === 'item' && r.kind === 'image').length === 3" 100 || fail 'the 20 MP image was not recorded'
-press Control_L p
+press Super_L v
 until_true "$STATE._palette.isOpen" 20 || fail 'the palette did not open'
 sleep 1
 TIME_20MP="(async () => {

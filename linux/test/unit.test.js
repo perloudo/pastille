@@ -22,8 +22,10 @@ const {Backend, pasteContent, queueProgress} = await load('lib/backend.js');
 const {cleanLines} = await load('lib/ocr.js');
 const {compactPng} = await load('lib/png.js');
 const {parseLink} = await load('lib/dbus.js');
-const {RowGeometry, ROW_HEIGHT, SECTION_HEIGHT} = await load('ui/rowgeometry.js');
+const {COMPACT, RowGeometry, ROW_HEIGHT, SECTION_HEIGHT} = await load('ui/rowgeometry.js');
 const P = await load('ui/preview.js');
+const Prefs = await load('lib/prefs-keys.js');
+const {PressTracker, DRAG_THRESHOLD} = await load('ui/press.js');
 
 let failures = 0;
 let count = 0;
@@ -78,10 +80,100 @@ test('settings: out-of-range values take their default, duplicates go', () => {
     const s = S.validated({lang: 'de', openShortcut: 'P', keepDays: 3, cleanLinks: 'yes', hideSecrets: false, pausedUntil: -4,
         excludedApps: [{name: 'Code', bundle: 'code'}, {name: 'Code again', bundle: 'code'}, {name: 1}],
         defaultAppsAdded: true}, ['fr_FR']);
-    eq([s.lang, s.openShortcut, s.keepDays, s.cleanLinks, s.hideSecrets, s.pausedUntil], ['fr', 'Ctrl+P', 0, true, false, 0]);
+    eq([s.lang, s.openShortcut, s.keepDays, s.cleanLinks, s.hideSecrets, s.pausedUntil], ['fr', 'Super+V', 0, true, false, 0]);
     eq(s.excludedApps, [{name: 'Code', bundle: 'code'}]);
-    eq(S.parse('{not json', ['en']).openShortcut, 'Ctrl+P');
+    eq(S.parse('{not json', ['en']).openShortcut, 'Super+V');
     eq(S.parse('', ['en']).lang, 'en');
+});
+
+test('settings: tips are on by default, can be turned off, and those given are kept (TASK-24)', () => {
+    eq([S.validated({}, ['en']).tips, S.validated({}, ['en']).tipsSeen], [true, []]);
+    const s = S.validated({tips: false, tipsSeen: ['tip.actions', 4, 'tip.actions', 'tip.join']}, ['en']);
+    eq([s.tips, s.tipsSeen], [false, ['tip.actions', 'tip.join']]);
+});
+
+test('settings: compact mode is off by default and follows the setting (TASK-22)', () => {
+    eq([S.validated({}, ['en']).compact, S.validated({compact: true}, ['en']).compact, S.validated({compact: 1}, ['en']).compact],
+        [false, true, false]);
+});
+
+test('settings: Super+V opens by default; a Ctrl+P never chosen moves to it, a chosen one stays (TASK-23)', () => {
+    eq(S.validated({}, ['en']).openShortcut, 'Super+V');
+    eq(S.parse('', ['en']).openShortcut, 'Super+V');
+    eq(S.validated({openShortcut: 'Ctrl+P'}, ['en']).openShortcut, 'Super+V');
+    eq(S.validated({openShortcut: 'Ctrl+P', shortcutChosen: true}, ['en']).openShortcut, 'Ctrl+P');
+    eq(S.validated({openShortcut: 'Ctrl+Shift+V'}, ['en']).openShortcut, 'Ctrl+Shift+V');
+    eq(S.accelerator('Super+V'), '<Super>v');
+});
+
+test('backend: a shortcut picked in the settings is kept as chosen, Ctrl+P included (TASK-23)', async () => {
+    const dir = tmp('shortcut');
+    try {
+        const {backend, calls} = fakeBackend(dir);
+        await backend.load();
+        eq(backend.settings.openShortcut, 'Super+V');
+        // The palette sends its settings without the flag it does not know.
+        const {shortcutChosen: _flag, ...fromPalette} = backend.settings;
+        await backend.saveSettings({...fromPalette, openShortcut: 'Ctrl+P'});
+        eq([backend.settings.openShortcut, backend.settings.shortcutChosen], ['Ctrl+P', true]);
+        await backend.saveSettings({...fromPalette, openShortcut: 'Ctrl+P', compact: true});
+        eq(backend.settings.openShortcut, 'Ctrl+P');
+        eq(calls.filter(c => c[0] === 'shortcut'), [['shortcut', 'Ctrl+P']]);
+    } finally {
+        rmrf(dir);
+    }
+});
+
+test('prefs: each setting the Extensions app shows is a key of the schema, of its type and default (TASK-23)', () => {
+    const source = Gio.SettingsSchemaSource.new_from_directory(`${dir}/schemas`, null, false);
+    const schema = source.lookup('org.gnome.shell.extensions.pastille', false);
+    ok(schema, 'the compiled schema');
+    const base = S.defaults(['en']);
+    ok(Prefs.PREFS.length >= 7, 'the toggles, how long copies stay');
+    for (const {field, key, type} of Prefs.PREFS) {
+        ok(schema.has_key(key), `${key} is in the schema`);
+        eq(schema.get_key(key).get_value_type().dup_string(), type, key);
+        ok(field in base, `${field} is a setting`);
+        eq(schema.get_key(key).get_default_value().recursiveUnpack(), base[field], `${key} default`);
+    }
+    ok(schema.has_key('open-shortcut'), 'the shortcut');
+});
+
+test('prefs: what GNOME holds and the settings map both ways; only what changed is reported (TASK-23)', () => {
+    const s = {...S.defaults(['en']), compact: true, keepDays: 30};
+    const held = Prefs.toPrefs(s);
+    eq([held.compact, held['keep-days'], held['clean-links']], [true, 30, true]);
+    eq(Prefs.changedFields(s, key => held[key]), {});
+    eq(Prefs.changedFields(s, key => ({...held, compact: false, tips: false})[key]), {tips: false, compact: false});
+    // A value GNOME holds that the settings refuse is not reported.
+    eq(Prefs.changedFields(s, key => ({...held, 'keep-days': 3})[key]), {});
+    for (const accel of ['Super+V', 'Ctrl+P', 'Ctrl+Shift+V', 'Super+Alt+F5', 'Ctrl+Space', 'Alt+1'])
+        eq(Prefs.shortcutOf(S.accelerator(accel)), accel);
+    eq(Prefs.shortcutOf('<Super>'), null);
+});
+
+test('prefs: the Extensions app has its words in English and in French, from the palette\'s (TASK-23)', async () => {
+    const {WORDS, PREFS_WORD_KEYS} = await load('prefs-words.js');
+    ok(PREFS_WORD_KEYS.includes('settings.open') && PREFS_WORD_KEYS.includes('keep.90'), 'shortcut and keep');
+    for (const lang of ['en', 'fr']) {
+        for (const {field} of Prefs.PREFS.filter(p => p.type === 'b'))
+            ok(typeof WORDS[lang][`settings.${field}`] === 'string' && WORDS[lang][`settings.${field}`].length > 3, `${lang} ${field}`);
+        for (const key of PREFS_WORD_KEYS) ok(typeof WORDS[lang][key] === 'string', `${lang} ${key}`);
+    }
+    ok(WORDS.fr['settings.keep'] !== WORDS.en['settings.keep'], 'French is French');
+});
+
+test('shortcut: Super+V is taken from the notification list, which keeps Super+M, and given back after (TASK-23)', () => {
+    const tray = ['<Super>v', '<Super>m'];
+    eq(Prefs.messageTrayKeys(tray, '<Super>v', false), {tray: ['<Super>m'], freed: true});
+    eq(Prefs.messageTrayKeys(['<Super>m'], '<Super>v', true), {tray: ['<Super>m'], freed: true});
+    eq(Prefs.messageTrayKeys(['<Super>m'], '<Control>p', true), {tray: ['<Super>m', '<Super>v'], freed: false});
+    // Never taken by Pastille: left as the person set it.
+    eq(Prefs.messageTrayKeys(['<Super>m'], '<Control>p', false), {tray: ['<Super>m'], freed: false});
+    eq(Prefs.messageTrayKeys(tray, '<Control>p', false), {tray, freed: false});
+    // Disabled (no shortcut of its own): given back once, then nothing more.
+    eq(Prefs.messageTrayKeys(['<Super>m'], null, true), {tray: ['<Super>m', '<Super>v'], freed: false});
+    eq(Prefs.messageTrayKeys(['<Super>m', '<Super>v'], null, false), {tray: ['<Super>m', '<Super>v'], freed: false});
 });
 
 test('settings: GNOME keeps no lock, so the palette never asks for what it cannot check (TASK-47)', () => {
@@ -211,6 +303,46 @@ test('list geometry: rows are placed from the count and the section titles alone
         eq(g.top(row), y, `row ${row}`);
         y += g.heightOf(row);
     }
+});
+
+test('list geometry: compact rows are tighter, at least 30 % more of them in the same height (TASK-22)', () => {
+    const normal = new RowGeometry(100, [0, 40]);
+    const compact = new RowGeometry(100, [0, 40], COMPACT);
+    eq(compact.heightOf(1), COMPACT.row);
+    eq(compact.heightOf(40), COMPACT.section);
+    eq(compact.rowHeight, COMPACT.row);
+    eq(normal.rowHeight, ROW_HEIGHT);
+    eq(compact.top(41), 2 * COMPACT.section + 39 * COMPACT.row);
+    const inSight = g => g.visibleRange(0, 400)[1] - g.visibleRange(0, 400)[0];
+    ok(normal.height / compact.height >= 1.3, `${normal.height} / ${compact.height}`);
+    ok(inSight(compact) > inSight(normal), 'more rows in sight');
+});
+
+test('list geometry: the row under a point, for a drop (TASK-16)', () => {
+    const g = new RowGeometry(10, [0, 4]);
+    eq(g.rowAt(0), 0);
+    eq(g.rowAt(SECTION_HEIGHT), 1);
+    eq(g.rowAt(SECTION_HEIGHT + ROW_HEIGHT - 1), 1);
+    eq(g.rowAt(g.top(5) + 3), 5);
+    eq(g.rowAt(-5), -1);
+    eq(g.rowAt(g.height), -1);
+});
+
+test('press: a row pastes when the button comes up, unless the pointer dragged it (TASK-16)', () => {
+    const t = new PressTracker();
+    t.down(3, 100, 100);
+    eq(t.move(100 + DRAG_THRESHOLD - 1, 100), null, 'a tremor is not a drag');
+    eq(t.up(), {click: 3});
+    eq(t.up(), null, 'nothing pressed');
+    t.down(2, 10, 10);
+    eq(t.move(10, 10 + DRAG_THRESHOLD + 1), {start: 2});
+    ok(t.dragging);
+    eq(t.move(10, 80), null, 'started once');
+    eq(t.up(), {drop: 2});
+    ok(!t.dragging);
+    t.down(1, 0, 0);
+    t.cancel();
+    eq(t.up(), null, 'a closed palette forgets the press');
 });
 
 test('list geometry: the rows in sight of ten thousand are found without visiting the others', () => {

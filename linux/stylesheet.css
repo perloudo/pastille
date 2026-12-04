@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: MIT */
 /* The palette in GNOME Shell, in the web palette's dark colours (app/src/styles.css), which sit
-   with the shell's own dark popups. Sizes follow the web palette's. */
+   with the shell's own dark popups. Sizes follow the web palette's. linux/build.sh ships it as
+   stylesheet-dark.css and makes stylesheet-light.css from it (linux/theme.js): the shell takes the one
+   the system's style asks for, and switches with it. */
 
 .pastille-palette {
     background-color: #1d1c23;
@@ -63,11 +65,19 @@
 .pastille-thumb { border-radius: 6px; }
 .pastille-swatch { border-radius: 9px; border: 1px solid rgba(255, 255, 255, 0.08); }
 .pastille-title { font-size: 13px; }
+/* Compact mode (settings.compact): a lower row, the title alone, a smaller glyph. */
+.pastille-row.compact .pastille-glyph-box { width: 22px; height: 22px; border-radius: 5px; }
+.pastille-row.compact .pastille-thumb { border-radius: 5px; }
 .pastille-title.mono, .mono { font-family: monospace; font-size: 12px; }
 .pastille-detail { font-size: 11px; color: #a09eaf; }
 .pastille-number { font-family: monospace; font-size: 10.5px; color: #75738a; }
 .pastille-row.focused .pastille-number { color: #a09eaf; }
 .pastille-empty { color: #a09eaf; text-align: center; padding: 48px 28px; }
+
+/* Dragging a copy: the boards to drop it on, over the search row (TASK-16). */
+.pastille-drop-bar { spacing: 6px; padding: 4px 8px; border-radius: 10px; background-color: #1d1c23; }
+.pastille-drop-board { padding: 4px 12px; border-radius: 8px; color: #ecebf2; background-color: rgba(139, 133, 255, 0.17); }
+.pastille-drop-board.over { background-color: rgba(139, 133, 255, 0.4); }
 
 /* The status line */
 .pastille-foot { padding: 7px 12px 8px 14px; spacing: 10px; border-top: 1px solid rgba(255, 255, 255, 0.08); }
@@ -121,3 +131,23 @@
 .pastille-settings-note { font-size: 11.5px; color: #a09eaf; }
 .pastille-settings-app { spacing: 6px; }
 .pastille-queue { font-size: 12px; font-weight: bold; padding-left: 4px; font-feature-settings: "tnum"; }
+
+/* High contrast (Accessibility → High Contrast), set on the palette by linux/ui/palette.js: lines and
+   the focus are drawn in full, and muted text is not muted. */
+.pastille-palette.high-contrast { border: 2px solid #ecebf2; }
+.pastille-palette.high-contrast .pastille-head { border-bottom-color: #ecebf2; }
+.pastille-palette.high-contrast .pastille-foot { border-top-color: #ecebf2; }
+.pastille-palette.high-contrast .pastille-row.focused { background-color: rgba(255, 255, 255, 0.2); border: 1px solid #ecebf2; }
+.pastille-palette.high-contrast .pastille-row.marked { border: 1px solid #8b85ff; }
+.pastille-palette.high-contrast .pastille-choice.chosen { background-color: rgba(255, 255, 255, 0.2); border: 1px solid #ecebf2; }
+.pastille-palette.high-contrast .pastille-lens,
+.pastille-palette.high-contrast .pastille-tab,
+.pastille-palette.high-contrast .pastille-section,
+.pastille-palette.high-contrast .pastille-detail,
+.pastille-palette.high-contrast .pastille-glyph,
+.pastille-palette.high-contrast .pastille-keys,
+.pastille-palette.high-contrast .pastille-number,
+.pastille-palette.high-contrast .pastille-status,
+.pastille-palette.high-contrast .pastille-overlay-note,
+.pastille-palette.high-contrast .pastille-settings-note,
+.pastille-palette.high-contrast .pastille-settings-heading { color: #ecebf2; }

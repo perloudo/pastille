@@ -472,3 +472,64 @@ func items(_ view: ViewModel) -> [ViewRow.Item] {
     settle(0.5)
     #expect(backend.asked.count == saves, "no timer of the host ran after it was let go")
 }
+
+@MainActor @Test func optionCommandThreeKeepsOnlyTheLinksAndAgainShowsEveryType() throws {
+    let backend = FakeBackend()
+    backend.waiting = [copy("https://example.org/page", ago: 1), copy("plain words")]
+    let host = try startedHost(backend)
+    settle()
+    #expect(host.key(Press(key: "3", meta: true, alt: true)))
+    let filtered = try host.view()
+    #expect(filtered.chips.map(\.token) == ["type:link"])
+    #expect(items(filtered).map(\.title).allSatisfy { $0.contains("example.org") })
+    #expect(host.key(Press(key: "3", meta: true, alt: true)))
+    #expect(try host.view().chips.isEmpty)
+    #expect(try host.view().query == "")
+}
+
+/// The text the editor shows, or nil when it is not open.
+@MainActor func editorText(_ host: PaletteHost) throws -> String? {
+    if case .edit(_, _, let text) = try host.view().overlay { return text }
+    return nil
+}
+
+@MainActor @Test func commandZInTheEditorTakesBackTheTypingAndEscapeKeepsTheEdit() throws {
+    let backend = FakeBackend()
+    backend.waiting = [copy("draft me")]
+    let host = try startedHost(backend)
+    settle()
+    #expect(host.key(Press(key: "e", meta: true)))
+    host.setOverlayQuery("draft me, edited")
+    #expect(host.key(Press(key: "z", meta: true)))
+    #expect(try editorText(host) == "draft me")
+    #expect(host.key(Press(key: "z", meta: true, shift: true)))
+    #expect(try editorText(host) == "draft me, edited")
+    #expect(host.key(Press(key: "Escape")))
+    #expect(try editorText(host) == nil)
+    #expect(try host.view().status.contains("kept"))
+    #expect(host.key(Press(key: "e", meta: true)))
+    #expect(try editorText(host) == "draft me, edited")
+    #expect(try items(host.view()).map(\.title) == ["draft me"])
+}
+
+@MainActor @Test func eachTipIsGivenOnceWhenItAppliesAndTheSettingsTurnThemOff() throws {
+    let backend = FakeBackend()
+    backend.waiting = [copy("one", ago: 1), copy("two")]
+    let host = try startedHost(backend)
+    settle()
+    host.emit("opened", ["at": Date().timeIntervalSince1970 * 1000])
+    settle(1.2)
+    let first = try host.view().status
+    #expect(first.hasPrefix("Tip") && first.contains("⌘K"))
+    #expect(backend.settings["tipsSeen"] as? [String] == ["tip.actions"])
+    host.emit("opened", ["at": Date().timeIntervalSince1970 * 1000])
+    settle(1.2)
+    #expect(try host.view().status != first)
+    #expect((backend.settings["tipsSeen"] as? [String])?.count == 2)
+    backend.settings["tips"] = false
+    host.emit("settings-changed")
+    settle()
+    host.emit("opened", ["at": Date().timeIntervalSince1970 * 1000])
+    settle(0.1)
+    #expect(try host.view().status == "")
+}

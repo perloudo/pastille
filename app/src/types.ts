@@ -38,4 +38,10 @@ export interface Settings {
     pausedUntil: number;
     /** Minutes without using the palette after which opening it asks who is there; 0 never asks. */
     lockAfterMinutes: number;
+    /** The status line gives a tip when one applies (tips.ts). */
+    tips: boolean;
+    /** The tips already given, each given once. */
+    tipsSeen: string[];
+    /** Tighter rows, the title alone on one line: more copies in sight at once. */
+    compact: boolean;
 }

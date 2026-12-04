@@ -85,7 +85,7 @@ function boardBar(p: Palette): HTMLElement {
 
 function list(p: Palette): HTMLElement {
     const w = p.w;
-    const box = h('div', {class: 'list', onMouseleave: hidePeek, role: 'listbox', 'aria-label': w(`tab.${p.v.tab}`), 'aria-multiselectable': 'true'});
+    const box = h('div', {class: p.settings.compact ? 'list compact' : 'list', onMouseleave: hidePeek, role: 'listbox', 'aria-label': w(`tab.${p.v.tab}`), 'aria-multiselectable': 'true'});
     if (!p.entries.length) {
         box.append(empty(p));
         return box;

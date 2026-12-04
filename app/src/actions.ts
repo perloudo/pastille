@@ -3,10 +3,12 @@
 // ⌘K lists only the actions that apply to the copies selected now, those made for their type right after Paste.
 // One list to recognise, nothing to remember.
 
+import {parseQuery} from '@pastille/core/query';
 import {normalize} from '@pastille/core/search';
 
 import type {Palette} from './controller';
 import type {Words} from './i18n.ts';
+import {QUICK_FILTERS} from './keys.ts';
 import {imageFileOf} from './images.ts';
 import {ALT, IS_MAC, MOD, SHIFT} from './platform.ts';
 import {PAUSES} from './settings.ts';
@@ -118,6 +120,10 @@ const DECLARED: readonly Declared[] = [
         run: p => p.redo()},
     {on: 'palette', id: 'saveSearch', when: s => s.tab === 'history' && s.query.trim() !== '',
         label: w => w('action.saveSearch'), keys: '', run: p => p.saveSearch()},
+    // Rare: found by typing the type, as ⌥⌘1 to ⌥⌘4 set them in one gesture.
+    ...QUICK_FILTERS.map((type, i): PaletteAction => ({on: 'palette', id: `filter-${type}`, rare: true,
+        label: (w, s) => parseQuery(s.query).kind === type ? w(`action.filterOff.${type}`) : w(`action.filter.${type}`),
+        keys: IS_MAC ? `${ALT}${MOD}${i + 1}` : `${MOD}${ALT}${i + 1}`, run: p => p.filter(type)})),
     {on: 'palette', id: 'all', when: s => s.listed > 0,
         label: w => w('action.selectAll'), keys: `${MOD}A`, run: p => p.selectAll()},
     {on: 'palette', id: 'gotoBoard', when: s => s.boardCount > 1,
